@@ -85,6 +85,47 @@ select option{background:#12171f;color:var(--fg)}
 .ctrl-box b{color:#fff}
 .rec-best{display:inline-block;margin-bottom:10px;padding:3px 10px;border-radius:99px;background:rgba(255,191,88,.2);border:1px solid var(--acc);color:var(--acc);font-size:10.5px;font-weight:700;letter-spacing:.06em}
 #zoBestLine{font-size:11px;color:#b8c7d8;margin-bottom:14px}
+
+/* Dead Air Story / Heist Campaign HUD, 3D Beacon & Result Modal */
+#storyHud{position:fixed;top:82px;left:50%;transform:translateX(-50%);z-index:21;display:none;flex-direction:column;align-items:center;gap:4px;background:rgba(10,15,24,.90);backdrop-filter:blur(10px);border:1px solid rgba(110,255,196,.4);border-radius:10px;padding:7px 14px;min-width:290px;max-width:92vw;box-shadow:0 10px 28px rgba(0,0,0,.5)}
+#storyHud.open{display:flex}
+.sh-top{display:flex;align-items:center;justify-content:space-between;width:100%;gap:12px;font-size:10px;color:#8ea4ba}
+#shTitle{font-weight:700;color:#fff;letter-spacing:.03em}
+#shTimer{font-weight:800;font-size:12px;font-variant-numeric:tabular-nums}
+#shGoal{font-size:12.5px;font-weight:700;color:#6effc4;text-align:center}
+#shHint{font-size:10.5px;color:#c2cedb;text-align:center}
+#shScanBar{width:100%;height:5px;border-radius:3px;background:rgba(255,255,255,.12);overflow:hidden;display:none}
+#shScanFill{height:100%;width:0%;background:#6effc4}
+#storyBeacon{position:fixed;transform:translate(-50%,-50%);z-index:16;pointer-events:none;display:none;flex-direction:column;align-items:center;gap:3px}
+#storyBeacon.open{display:flex}
+.sb-dia{width:12px;height:12px;transform:rotate(45deg);background:rgba(110,255,196,.92);border:2px solid #fff;box-shadow:0 0 12px rgba(110,255,196,.9)}
+#sbLabel{font-size:10px;font-weight:700;color:#6effc4;background:rgba(7,12,18,.86);padding:2px 7px;border-radius:4px;white-space:nowrap;border:1px solid rgba(110,255,196,.4)}
+#storyResult{position:fixed;inset:0;z-index:40;display:none;align-items:center;justify-content:center;background:rgba(7,10,16,.76);backdrop-filter:blur(8px)}
+#storyResult.open{display:flex}
+.camp-chapters{display:flex;flex-wrap:wrap;gap:5px}
+.camp-list{display:flex;flex-direction:column;gap:6px;max-height:300px;overflow:auto}
+.camp-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:7px 10px;background:rgba(255,255,255,.03);border:1px solid var(--line);border-radius:8px}
+.camp-info{display:flex;flex-direction:column;gap:1px}
+.camp-info b{font-size:11.5px;color:#fff}
+.camp-info span{font-size:10px;color:var(--dim)}
+.camp-right{display:flex;align-items:center;gap:8px}
+.camp-stars{color:var(--acc);letter-spacing:1px;font-size:11px}
+
+/* HD GLB Garage */
+.gar-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.gar-field{display:flex;flex-direction:column;gap:3px}
+.gar-field label{font-size:10px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em}
+.gar-tints{display:flex;flex-wrap:wrap;gap:6px}
+.tint-swatch{width:22px;height:22px;border-radius:50%;border:2px solid rgba(255,255,255,.25);cursor:pointer}
+.tint-swatch.active{border-color:#fff;box-shadow:0 0 0 2px var(--acc)}
+.gar-saved{display:flex;flex-direction:column;gap:5px;max-height:130px;overflow:auto}
+
+@media (max-width:760px){
+  .bar{flex-wrap:wrap;max-width:calc(100vw - 24px)}
+  .stats{display:none}
+  .wep{padding:4px 6px;font-size:10px}
+  .ctrl-grid,.gar-grid{grid-template-columns:1fr}
+}
 .variants{display:none;gap:4px;flex-wrap:wrap;justify-content:center;background:rgba(12,16,22,.78);backdrop-filter:blur(8px);border:1px solid var(--line);border-radius:99px;padding:4px 8px}
 .variants.open{display:flex}
 .varpill{background:rgba(255,255,255,.06);color:var(--dim);border:1px solid transparent;border-radius:99px;padding:2px 9px;font:600 10px monospace;cursor:pointer}
@@ -211,6 +252,7 @@ em{font-style:normal;color:#6f7a87;font-size:9px;border:1px solid var(--line);bo
         <option value="100">Twin Spires</option>
       </select>
       <button class="btn" id="btnZombies" title="Toggle Sandbox / Zombies Mode">Sandbox</button>
+      <button class="btn" id="btnCampaign" title="Dead Air Story & Heist Campaign">Campaign</button>
       <button class="btn on" id="btnMode" title="Toggle Fly / Walk (F)">Fly [F]</button>
       <button class="btn" id="btnNight" title="Toggle Day / Night (N)">Day [N]</button>
       <button class="btn" id="btnActions" title="Vehicles, Weather, Demolition & Tools">Actions ▾</button>
@@ -266,6 +308,8 @@ em{font-style:normal;color:#6f7a87;font-size:9px;border:1px solid var(--line);bo
     </div>
     <div class="pause-tabs">
       <button class="ptab active" id="tabSettings">Settings</button>
+      <button class="ptab" id="tabCampaign">Campaign</button>
+      <button class="ptab" id="tabGarage">GLB Garage</button>
       <button class="ptab" id="tabControls">Controls</button>
       <button class="ptab" id="tabRecords">Zombies Records</button>
     </div>
@@ -298,6 +342,53 @@ em{font-style:normal;color:#6f7a87;font-size:9px;border:1px solid var(--line);bo
         <div class="set-footer">
           <button class="btn" id="btnMenuLoadGlb">+ Import Custom .glb Car</button>
           <button class="btn" id="btnResetSettings">Reset Defaults</button>
+        </div>
+      </div>
+
+      <div class="ppane" id="paneCampaign">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <div class="camp-chapters" id="campaignChapters"></div>
+          <button class="btn on" id="btnDailyJob">★ Daily Challenge</button>
+        </div>
+        <div class="camp-list" id="campaignList"></div>
+      </div>
+
+      <div class="ppane" id="paneGarage">
+        <div class="gar-grid">
+          <div class="gar-field"><label for="garSport">Sport Traffic</label><select id="garSport"></select></div>
+          <div class="gar-field"><label for="garPatrol">Patrol Traffic</label><select id="garPatrol"></select></div>
+          <div class="gar-field"><label for="garTruck">Truck Traffic</label><select id="garTruck"></select></div>
+          <div class="gar-field"><label for="garDriven">Drivable Car [B]</label><select id="garDriven"></select></div>
+        </div>
+        <div class="set-row">
+          <label for="garScale">Vehicle Scale</label>
+          <div class="set-ctrl">
+            <input type="range" id="garScale" min="0.7" max="1.4" step="0.05" value="1.0">
+            <span class="set-val" id="valGarScale">1.00×</span>
+          </div>
+        </div>
+        <div class="set-row">
+          <label for="garYaw">Heading Yaw Fix</label>
+          <div class="set-ctrl">
+            <select id="garYaw">
+              <option value="0">0° (Default)</option>
+              <option value="90">+90°</option>
+              <option value="-90">-90°</option>
+              <option value="180">180°</option>
+            </select>
+          </div>
+        </div>
+        <div class="set-row">
+          <label>Paint Tint</label>
+          <div class="gar-tints" id="garTints"></div>
+        </div>
+        <div class="gar-field">
+          <label>Saved Custom .glb Models (IndexedDB)</label>
+          <div class="gar-saved" id="garSavedList"></div>
+        </div>
+        <div class="set-footer">
+          <button class="btn" id="btnGarImport">+ Import .glb to Garage</button>
+          <button class="btn" id="btnGarReset">Reset Garage</button>
         </div>
       </div>
 
@@ -336,6 +427,31 @@ em{font-style:normal;color:#6f7a87;font-size:9px;border:1px solid var(--line);bo
           <button class="btn" id="btnClearRecords">Clear Records</button>
         </div>
       </div>
+    </div>
+  </div>
+</div>
+
+<div id="storyBeacon"><div class="sb-dia"></div><div id="sbLabel">Target</div></div>
+<div id="storyHud">
+  <div class="sh-top"><span id="shTitle">Mission</span><span id="shStep">Step 1/3</span><span id="shTimer">50.0s</span></div>
+  <div id="shGoal">Objective</div>
+  <div id="shHint"></div>
+  <div id="shScanBar"><div id="shScanFill"></div></div>
+  <button class="btn" id="btnStoryAbort" style="margin-top:2px">Abort Mission</button>
+</div>
+<div id="storyResult">
+  <div class="overrun-card">
+    <h2 id="srTitle">MISSION COMPLETE</h2>
+    <p id="srSub"></p>
+    <div class="overrun-stats">
+      <div><b id="srTime">0.0s</b><span>Time</span></div>
+      <div><b id="srPar">0s</b><span>Par</span></div>
+      <div><b id="srStars">★★★</b><span>Rating</span></div>
+    </div>
+    <div class="overrun-actions">
+      <button class="btn on" id="btnStoryNext">Next Mission</button>
+      <button class="btn" id="btnStoryRetry">Retry</button>
+      <button class="btn" id="btnStorySelect">Campaign</button>
     </div>
   </div>
 </div>

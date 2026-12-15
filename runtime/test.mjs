@@ -155,5 +155,39 @@ try {
   err(`settings.mjs test: ${e.message}`);
 }
 
+console.log("\n5. Testing Dead Air Story catalogue, Garage config, and Gamepad...");
+try {
+  const cat = await import("../aftershock-src/story/catalogue.js");
+  let count = 0;
+  for (let id = 1; id <= 96; id++) if (cat.level(id)) count++;
+  if (count >= 90) ok(`story/catalogue.js loaded ${count}/96 missions`);
+  else err(`story/catalogue.js loaded only ${count}/96 missions`);
+
+  const { loadGarageConfig, saveGarageConfig, hexToRgb } = await import("./src/garage.mjs");
+  const cfg = loadGarageConfig();
+  cfg.tuning.scale = 1.15;
+  cfg.tuning.tint = "#e63946";
+  saveGarageConfig(cfg);
+  const cfg2 = loadGarageConfig();
+  const rgb = hexToRgb("#e63946");
+  if (cfg2.tuning.scale === 1.15 && rgb[0] > 0.85 && rgb[1] < 0.3) {
+    ok("garage.mjs config persistence & hexToRgb");
+  } else {
+    err("garage.mjs config/tint mismatch");
+  }
+
+  const { createGamepadController, applyDeadzone } = await import("./src/gamepad.mjs");
+  const fakeCam = { yaw: 0, pitch: 0, sensitivity: 1, invertY: false, paused: false };
+  const gpCtrl = createGamepadController({ camState: fakeCam, s: {}, weapCtrl: {}, el: () => null, showToast: () => {} });
+  gpCtrl.poll(1 / 60, { id: "Test Pad", connected: true, axes: [0.5, -0.5, 0.5, 0], buttons: [] });
+  if (applyDeadzone(0.05) === 0 && fakeCam.padMove?.forward > 0 && fakeCam.yaw < 0) {
+    ok("gamepad.mjs deadzone, stick move & look");
+  } else {
+    err("gamepad.mjs poll mismatch");
+  }
+} catch (e) {
+  err(`v5 module test: ${e.message}`);
+}
+
 console.log(`\nSummary: ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

@@ -23,6 +23,9 @@ import { createCameraController } from "./src/camera.mjs";
 import { createWeaponController } from "./src/weapons.mjs";
 import { createSceneryController } from "./src/scenery.mjs";
 import { createZombiesController } from "./src/zombies.mjs";
+import { createStoryController } from "./src/story.mjs";
+import { loadGarageConfig, listSavedGlbs, hexToRgb } from "./src/garage.mjs";
+import { createGamepadController } from "./src/gamepad.mjs";
 import { el, fmt, createHudController } from "./src/hud.mjs";
 
 const SRC = "../aftershock-src/";
@@ -162,7 +165,12 @@ async function boot() {
 
   const camCtrl = createCameraController({ canvas, initialMapId, initialZombies, stageMod });
   const { camState, buildCamera, aimRaycast } = camCtrl;
-  const weapCtrl = createWeaponController({ s, arsenalMod, camCtrl, el, showToast, say, nextSeed });
+  let storyCtrl = null;
+  const weapCtrl = createWeaponController({
+    s, arsenalMod, camCtrl, el, showToast, say, nextSeed,
+    onFireStrike: strike => storyCtrl?.notifyStrike?.(strike),
+  });
+  const gamepadCtrl = createGamepadController({ camState, s, weapCtrl, el, showToast });
 
   updateMapButtons(initialMapId);
   if (initialZombies) {
@@ -207,6 +215,8 @@ async function boot() {
     const gravelPipe = createGravelPipeline(device, res, sceneFormat, depthFormat);
     const skyPipe = createSkyPipeline(device, res, sceneFormat, depthFormat);
     glbRenderer = createGlbCarRenderer(device, res, sceneFormat, depthFormat);
+    const glbLibrary = new Map();
+    const garageCfg = loadGarageConfig();
     (async () => {
       for (const [slot, url, label, len] of [
         ["sport",  "./models/car_concept.glb",    "Concept Supercar", 4.6],
@@ -216,8 +226,20 @@ async function boot() {
         try {
           const m = await glbRenderer.loadUrl(url, label, len);
           glbModels[slot] = m;
+          glbLibrary.set("builtin:" + slot, m);
           say(`HD GLB car loaded: ${label} (${fmt(m.totalVerts)} verts)`);
         } catch (e) { say(`GLB ${label}: ${e.message}`); }
+      }
+      // Restore saved custom .glb cars from IndexedDB
+      const saved = await listSavedGlbs();
+      for (const item of saved) {
+        try {
+          if (!item?.buffer) continue;
+          const m = await glbRenderer.loadBuffer(item.buffer, item.name, 4.6);
+          glbLibrary.set(item.id, m);
+          glbModels.custom = m;
+          say(`Restored saved GLB: ${item.name} (${fmt(m.totalVerts)} verts)`);
+        } catch {}
       }
     })();
 
@@ -251,12 +273,17 @@ async function boot() {
     });
     if (initialZombies) zombiesCtrl.ensureZombiesPipeline();
 
+    storyCtrl = createStoryController({ srcBase: srcUrl, s, camCtrl, weapCtrl, el, showToast, say });
+    storyCtrl.bindStoryUI();
+
     bindControls({
       s, canvas, device, res, entitiesByComp, changedByComp, gpuWriter,
-      camCtrl, weapCtrl, outbreakEnterMod, glbRenderer, glbModels,
+      camCtrl, weapCtrl, outbreakEnterMod, glbRenderer, glbModels, glbLibrary, garageCfg,
       onMapSwitch: () => { trafficStartedForMap = -1; },
       nextSeed,
     });
+    const initStoryId = Number(urlParams.get("story"));
+    if (initStoryId > 0) setTimeout(() => storyCtrl.startMission(initStoryId), 900);
 
     const fixedEntry = shaders.get("fixed"), movingEntry = shaders.get("moving");
     const fixedShadowPipe = fixedEntry ? createShadowPipeline(device, { name: "fixed", pipeline: fixedEntry.mod.pipeline }, fixedEntry.sm, fixedEntry.source, res) : null;
@@ -300,9 +327,11 @@ async function boot() {
       fpsFrames++;
       if (now - fpsTimer >= 400) { fpsVal = Math.round((fpsFrames * 1000) / (now - fpsTimer)); fpsFrames = 0; fpsTimer = now; }
 
+      gamepadCtrl.poll(rawDt);
       camCtrl.stepMovement({ now, rawDt, dt, s, nextSeed });
       const { cam, sunDir, nb } = camCtrl.syncGlobalsAndAtmosphere({ rawDt, res, device, s, lensThing });
       if (!camState.paused) weapCtrl.stepContinuousAndHold({ now, dt, cam });
+      storyCtrl?.stepStory(rawDt, cam);
 
       safeStep("stage.step", () => stageMod?.step?.(stageThing, dt));
       safeStep("ordnance.step", () => mod("ordnance")?.step?.(ordnanceThing, dt));
@@ -326,7 +355,7 @@ async function boot() {
         liveCityLogged = true;
         say(`REAL CITY LOADED: ${c.liveSolidRows} slabs, ${c.liveLooseRows} loose, ${c.liveGreenRows} foliage, ${c.livePaneRows} glass panes!`);
       }
-      if (s.ready && trafficStartedForMap !== s.game && !s.zombies && (s.game === 2 || s.game === 4 || s.game === 102)) {
+      if (s.ready && trafficStartedForMap !== s.game && !s.zombies && (s.game === 2 || s.game === 4 || s.game === 101 || s.game === 102)) {
         trafficStartedForMap = s.game;
         const tickNum = Math.max(1, Math.floor(globalThis.time.now * 60) + 1);
         globalThis.spawn({ strike: { v: s.game, tick: tickNum, issued: Math.floor(Date.now() * 0.001), owner: s.owner || 1, seed: nextSeed(), tool: 20, x: 0, y: 0, z: 0, ox: 0, oy: 0, oz: 0, dx: 0, dy: 0, dz: 1, mat: 0, alt: false } });
@@ -423,14 +452,25 @@ async function boot() {
 
       const hiddenIds = [];
       if (camState.glbCars && glbRenderer && s.status?.road?.vehicles?.length) {
-        glbRenderer.beginFrame([glbModels.custom, glbModels.sport, glbModels.patrol, glbModels.truck]);
+        const allModels = [...new Set([glbModels.custom, glbModels.sport, glbModels.patrol, glbModels.truck, ...glbLibrary.values()])];
+        glbRenderer.beginFrame(allModels);
         const brakesMask = s.status.road.brakes || 0;
         const isNight = camState.nightBlend > 0.35;
+        const gOpts = {
+          scale: garageCfg.tuning.scale || 1.0,
+          yawOffsetRad: ((garageCfg.tuning.yawDeg || 0) * Math.PI) / 180,
+          tint: hexToRgb(garageCfg.tuning.tint),
+        };
         s.status.road.vehicles.forEach((v, idx) => {
           if (v.dozer) return;
           const nm = (v.name || "").toLowerCase();
-          const m = glbModels.custom
-            || (nm.includes("patrol") ? glbModels.patrol : nm.includes("cab") ? glbModels.truck : glbModels.sport)
+          const slotKey = v.owner === s.owner ? "driven"
+            : nm.includes("patrol") ? "patrol"
+            : nm.includes("cab") ? "truck"
+            : "sport";
+          const assignedId = garageCfg.slots[slotKey];
+          const m = glbLibrary.get(assignedId)
+            || (slotKey === "patrol" ? glbModels.patrol : slotKey === "truck" ? glbModels.truck : glbModels.sport)
             || glbModels.sport || glbModels.patrol || glbModels.truck;
           if (!m) return;
           const hLen = Math.hypot(v.dx || 0, v.dz || 0);
@@ -440,7 +480,8 @@ async function boot() {
           const drawn = glbRenderer.emitDrawCalls(
             m, [v.x, groundY, v.z], heading, pitch, drawCalls,
             camState.shadows ? shadowDrawCalls : null,
-            { night: isNight, braking: !!(brakesMask & (1 << idx)) }
+            { night: isNight, braking: !!(brakesMask & (1 << idx)) },
+            gOpts
           );
           if (drawn && v.id) hiddenIds.push(v.id);
         });

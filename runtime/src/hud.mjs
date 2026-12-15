@@ -8,6 +8,10 @@ import {
   DEFAULT_SETTINGS, loadSettings, saveSettings, applySettingsToState,
   loadZombiesRecords, clearZombiesRecords, ZOMBIE_MAP_NAMES,
 } from "./settings.mjs";
+import {
+  GARAGE_TINTS, DEFAULT_GARAGE, loadGarageConfig, saveGarageConfig,
+  listSavedGlbs, saveGlbToDb, deleteGlbFromDb,
+} from "./garage.mjs";
 
 export const el = id => document.getElementById(id);
 export const fmt = n => n >= 1e6 ? (n / 1e6).toFixed(2) + " M" : n >= 1e3 ? (n / 1e3).toFixed(1) + " k" : String(n | 0);
@@ -52,7 +56,7 @@ export function createHudController() {
   function bindControls({
     s, canvas, device, res, entitiesByComp, changedByComp,
     gpuWriter, camCtrl, weapCtrl, outbreakEnterMod,
-    glbRenderer, glbModels, onMapSwitch, nextSeed,
+    glbRenderer, glbModels, glbLibrary, garageCfg, onMapSwitch, nextSeed,
   }) {
     const { camState, buildCamera, aimRaycast } = camCtrl;
     const { selectWeapon, cycleVariant, fireTool } = weapCtrl;
@@ -174,7 +178,13 @@ export function createHudController() {
       if (e.target === el("pauseModal")) setPaused(false);
     });
 
-    const tabs = [["tabSettings", "paneSettings"], ["tabControls", "paneControls"], ["tabRecords", "paneRecords"]];
+    const tabs = [
+      ["tabSettings", "paneSettings"],
+      ["tabCampaign", "paneCampaign"],
+      ["tabGarage", "paneGarage"],
+      ["tabControls", "paneControls"],
+      ["tabRecords", "paneRecords"],
+    ];
     for (const [tid, pid] of tabs) {
       el(tid)?.addEventListener("click", () => {
         for (const [t, p] of tabs) {
@@ -182,6 +192,7 @@ export function createHudController() {
           el(p)?.classList.toggle("active", p === pid);
         }
         if (tid === "tabRecords") renderRecordsTable();
+        if (tid === "tabGarage") refreshGarageUI();
       });
     }
 
@@ -330,17 +341,124 @@ export function createHudController() {
     el("btnInspector").addEventListener("click", () => el("drawer").classList.toggle("open"));
     el("btnCloseDrawer").addEventListener("click", () => el("drawer").classList.remove("open"));
 
+    // ---- HD GLB Garage UI + IndexedDB persistence ----
+    async function refreshGarageUI() {
+      if (!garageCfg) return;
+      const saved = await listSavedGlbs();
+      const options = [
+        { id: "builtin:sport",  name: "Concept Supercar (Built-in)" },
+        { id: "builtin:patrol", name: "Ground Vehicle (Built-in)" },
+        { id: "builtin:truck",  name: "Delivery Truck (Built-in)" },
+        ...saved.map(x => ({ id: x.id, name: `${x.name} (Saved)` })),
+      ];
+      for (const [selId, slotKey] of [["garSport", "sport"], ["garPatrol", "patrol"], ["garTruck", "truck"], ["garDriven", "driven"]]) {
+        const sel = el(selId);
+        if (!sel) continue;
+        sel.innerHTML = options.map(o => `<option value="${o.id}">${o.name}</option>`).join("");
+        sel.value = options.some(o => o.id === garageCfg.slots[slotKey]) ? garageCfg.slots[slotKey] : options[0].id;
+      }
+      const scaleEl = el("garScale"), scaleVal = el("valGarScale");
+      if (scaleEl) scaleEl.value = String(garageCfg.tuning.scale);
+      if (scaleVal) scaleVal.textContent = `${garageCfg.tuning.scale.toFixed(2)}×`;
+      const yawEl = el("garYaw");
+      if (yawEl) yawEl.value = String(garageCfg.tuning.yawDeg);
+
+      const tintWrap = el("garTints");
+      if (tintWrap) {
+        tintWrap.innerHTML = GARAGE_TINTS.map(t =>
+          `<button class="tint-swatch${garageCfg.tuning.tint === t.hex ? " active" : ""}" data-tint="${t.hex}" title="${t.name}" style="background:${t.hex}"></button>`
+        ).join("");
+        tintWrap.querySelectorAll("button[data-tint]").forEach(b => {
+          b.addEventListener("click", () => {
+            garageCfg.tuning.tint = b.dataset.tint;
+            saveGarageConfig(garageCfg);
+            refreshGarageUI();
+          });
+        });
+      }
+
+      const savedList = el("garSavedList");
+      if (savedList) {
+        if (!saved.length) {
+          savedList.innerHTML = "<div style='font-size:10.5px;color:var(--dim)'>No custom .glb cars saved yet. Drop any .glb onto the window!</div>";
+        } else {
+          savedList.innerHTML = saved.map(x => `<div class="camp-row">
+            <div class="camp-info"><b>${x.name}</b><span>${(x.buffer?.byteLength ? (x.buffer.byteLength / 1048576).toFixed(1) + " MB" : "Saved")}</span></div>
+            <div class="camp-right"><button class="btn on" data-use-glb="${x.id}">Use</button><button class="btn" data-del-glb="${x.id}">Delete</button></div>
+          </div>`).join("");
+          savedList.querySelectorAll("button[data-use-glb]").forEach(b => {
+            b.addEventListener("click", () => {
+              const id = b.dataset.useGlb;
+              garageCfg.slots.sport = id;
+              garageCfg.slots.driven = id;
+              saveGarageConfig(garageCfg);
+              refreshGarageUI();
+              showToast("Assigned custom .glb to Sport & Drivable Car");
+            });
+          });
+          savedList.querySelectorAll("button[data-del-glb]").forEach(b => {
+            b.addEventListener("click", async () => {
+              const id = b.dataset.delGlb;
+              await deleteGlbFromDb(id);
+              glbLibrary?.delete(id);
+              for (const k of Object.keys(garageCfg.slots)) {
+                if (garageCfg.slots[k] === id) garageCfg.slots[k] = DEFAULT_GARAGE.slots[k];
+              }
+              saveGarageConfig(garageCfg);
+              refreshGarageUI();
+              showToast("Removed saved .glb");
+            });
+          });
+        }
+      }
+    }
+
+    for (const [selId, slotKey] of [["garSport", "sport"], ["garPatrol", "patrol"], ["garTruck", "truck"], ["garDriven", "driven"]]) {
+      el(selId)?.addEventListener("change", e => {
+        if (!garageCfg) return;
+        garageCfg.slots[slotKey] = e.target.value;
+        saveGarageConfig(garageCfg);
+      });
+    }
+    el("garScale")?.addEventListener("input", e => {
+      if (!garageCfg) return;
+      garageCfg.tuning.scale = Number(e.target.value);
+      if (el("valGarScale")) el("valGarScale").textContent = `${garageCfg.tuning.scale.toFixed(2)}×`;
+      saveGarageConfig(garageCfg);
+    });
+    el("garYaw")?.addEventListener("change", e => {
+      if (!garageCfg) return;
+      garageCfg.tuning.yawDeg = Number(e.target.value) || 0;
+      saveGarageConfig(garageCfg);
+    });
+    el("btnGarImport")?.addEventListener("click", () => el("glbFileInput")?.click());
+    el("btnGarReset")?.addEventListener("click", () => {
+      if (!garageCfg) return;
+      Object.assign(garageCfg, structuredClone(DEFAULT_GARAGE));
+      saveGarageConfig(garageCfg);
+      refreshGarageUI();
+      showToast("Garage reset to defaults");
+    });
+
     async function importCustomGlbFile(file) {
       if (!file || !glbRenderer) return;
       try {
         showToast(`Loading ${file.name}...`);
         const ab = await file.arrayBuffer();
         const m = await glbRenderer.loadBuffer(ab, file.name, 4.6);
+        const id = "custom:" + file.name;
+        glbLibrary?.set(id, m);
         glbModels.custom = m;
-        camState.glbCars = true;
-        el("btnGlbCars").classList.add("on");
-        say(`Custom GLB car loaded: ${file.name} (${fmt(m.totalVerts)} verts)`);
-        showToast(`Loaded ${file.name} (${fmt(m.totalVerts)} verts)!`);
+        await saveGlbToDb({ id, name: file.name, buffer: ab });
+        if (garageCfg) {
+          garageCfg.slots.sport = id;
+          garageCfg.slots.driven = id;
+          saveGarageConfig(garageCfg);
+        }
+        updateSetting({ glbCars: true });
+        refreshGarageUI();
+        say(`Custom GLB car saved & loaded: ${file.name} (${fmt(m.totalVerts)} verts)`);
+        showToast(`Saved & loaded ${file.name} (${fmt(m.totalVerts)} verts)!`);
       } catch (e) {
         say(`Custom GLB err: ${e.message}`);
         showToast(`GLB error: ${e.message}`);

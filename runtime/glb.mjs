@@ -546,17 +546,20 @@ export function createGlbCarRenderer(device, resources, format, depthFormat) {
     beginFrame(models) {
       for (const m of models) if (m) m.slotCursor = 0;
     },
-    emitDrawCalls(model, pos, headingRad, pitchRad, drawCalls, shadowDrawCalls = null, lightFlags = null) {
+    emitDrawCalls(model, pos, headingRad, pitchRad, drawCalls, shadowDrawCalls = null, lightFlags = null, opts = null) {
       if (!model || model.slotCursor >= 8) return false;
       const slotIdx = model.slotCursor++;
-      const cy = Math.cos(headingRad), sy = Math.sin(headingRad);
+      const h = headingRad + (opts?.yawOffsetRad || 0);
+      const sc = opts?.scale || 1.0;
+      const tint = opts?.tint || [1, 1, 1];
+      const cy = Math.cos(h), sy = Math.sin(h);
       const cp = Math.cos(pitchRad || 0), sp = Math.sin(pitchRad || 0);
       // Local +Z forward -> world [sy*cp, sp, cy*cp], +X right -> [cy, 0, -sy], +Y up -> [-sy*sp, cp, -cy*sp]
       const mat = new Float32Array([
-        cy,       0,  -sy,     0,
-        -sy * sp, cp, -cy * sp, 0,
-        sy * cp,  sp,  cy * cp, 0,
-        pos[0],   pos[1], pos[2], 1,
+        cy * sc,       0,       -sy * sc,     0,
+        -sy * sp * sc, cp * sc, -cy * sp * sc, 0,
+        sy * cp * sc,  sp * sc,  cy * cp * sc, 0,
+        pos[0],        pos[1],   pos[2],       1,
       ]);
       const data = new Float32Array(28);
       data.set(mat, 0);
@@ -564,7 +567,7 @@ export function createGlbCarRenderer(device, resources, format, depthFormat) {
       const brakeFlag = lightFlags?.braking ? 1.0 : 0.0;
       for (const pr of model.prims) {
         const sl = pr.slots[slotIdx];
-        data[16] = pr.baseColor[0]; data[17] = pr.baseColor[1]; data[18] = pr.baseColor[2]; data[19] = pr.baseColor[3];
+        data[16] = pr.baseColor[0] * tint[0]; data[17] = pr.baseColor[1] * tint[1]; data[18] = pr.baseColor[2] * tint[2]; data[19] = pr.baseColor[3];
         data[20] = pr.metallic; data[21] = pr.roughness; data[22] = pr.hasTex; data[23] = nightFlag;
         data[24] = pr.emissive[0]; data[25] = pr.emissive[1]; data[26] = pr.emissive[2]; data[27] = brakeFlag;
         device.queue.writeBuffer(sl.ubuf, 0, data);

@@ -31,7 +31,7 @@ export const BUILD_MATERIALS = [
   { mat: 57, name: "Neon" },
 ];
 
-export function createWeaponController({ s, arsenalMod, camCtrl, el, showToast, say, nextSeed }) {
+export function createWeaponController({ s, arsenalMod, camCtrl, el, showToast, say, nextSeed, onFireStrike }) {
   const { camState, buildCamera, aimRaycast } = camCtrl;
   let activeWeaponIdx = 0;
   let activeBuildMatIdx = 0;
@@ -184,6 +184,7 @@ export function createWeaponController({ s, arsenalMod, camCtrl, el, showToast, 
       dx: sdx, dy: sdy, dz: sdz, mat: wireMat, alt: wireAlt,
     };
     globalThis.spawn({ strike });
+    onFireStrike?.(strike);
     if (w.tool === 0 || w.tool === 9) s.ignition = now;
     say(`FIRE ${w.name || ("tool " + wireTool)}${alt ? " (ALT)" : ""} -> (${aim.x.toFixed(1)}, ${aim.y.toFixed(1)}, ${aim.z.toFixed(1)}) [${aim.hit ? aim.d.toFixed(1) + "m" : "air"}]`);
   }
@@ -213,6 +214,7 @@ export function createWeaponController({ s, arsenalMod, camCtrl, el, showToast, 
   }
 
   return {
+    getActiveIdx: () => activeWeaponIdx,
     getActiveWeapon: () => WEAPONS[activeWeaponIdx],
     renderVariantBar,
     cycleVariant,

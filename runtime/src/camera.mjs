@@ -236,27 +236,29 @@ export function createCameraController({ canvas, initialMapId, initialZombies, s
       camState.pitch = -0.22;
     } else if (camState.fly) {
       const speed = (shift ? 75 : 26) * dt;
-      if (camState.keys.has("KeyW")) for (let i = 0; i < 3; i++) camState.at[i] += cam0.forward[i] * speed;
-      if (camState.keys.has("KeyS")) for (let i = 0; i < 3; i++) camState.at[i] -= cam0.forward[i] * speed;
-      if (camState.keys.has("KeyD")) for (let i = 0; i < 3; i++) camState.at[i] += cam0.right[i] * speed;
-      if (camState.keys.has("KeyA")) for (let i = 0; i < 3; i++) camState.at[i] -= cam0.right[i] * speed;
-      if (camState.keys.has("KeyE") || camState.keys.has("Space")) camState.at[1] += speed;
-      if (camState.keys.has("KeyQ") || camState.keys.has("KeyC")) camState.at[1] -= speed;
+      const pm = camState.padMove;
+      const fwdIn = ((camState.keys.has("KeyW") ? 1 : 0) - (camState.keys.has("KeyS") ? 1 : 0)) + (pm?.forward || 0);
+      const rightIn = ((camState.keys.has("KeyD") ? 1 : 0) - (camState.keys.has("KeyA") ? 1 : 0)) + (pm?.right || 0);
+      if (fwdIn) for (let i = 0; i < 3; i++) camState.at[i] += cam0.forward[i] * speed * fwdIn;
+      if (rightIn) for (let i = 0; i < 3; i++) camState.at[i] += cam0.right[i] * speed * rightIn;
+      if (camState.keys.has("KeyE") || camState.keys.has("Space") || camState.padJump) camState.at[1] += speed;
+      if (camState.keys.has("KeyQ") || camState.keys.has("KeyC") || camState.padCrouch) camState.at[1] -= speed;
     } else if (s.zombies && s.outbreak && !camState.fly) {
       // Zombies mode on-foot movement is driven by playSurvival() + Navigation
     } else {
       const speed = (shift ? 16 : 8) * dt;
       const fwdXZ = [Math.sin(camState.yaw), 0, Math.cos(camState.yaw)];
       const rightXZ = [-Math.cos(camState.yaw), 0, Math.sin(camState.yaw)];
-      let mx = 0, mz = 0;
-      if (camState.keys.has("KeyW")) { mx += fwdXZ[0]; mz += fwdXZ[2]; }
-      if (camState.keys.has("KeyS")) { mx -= fwdXZ[0]; mz -= fwdXZ[2]; }
-      if (camState.keys.has("KeyD")) { mx += rightXZ[0]; mz += rightXZ[2]; }
-      if (camState.keys.has("KeyA")) { mx -= rightXZ[0]; mz -= rightXZ[2]; }
+      const pm = camState.padMove;
+      const fwdIn = ((camState.keys.has("KeyW") ? 1 : 0) - (camState.keys.has("KeyS") ? 1 : 0)) + (pm?.forward || 0);
+      const rightIn = ((camState.keys.has("KeyD") ? 1 : 0) - (camState.keys.has("KeyA") ? 1 : 0)) + (pm?.right || 0);
+      let mx = fwdXZ[0] * fwdIn + rightXZ[0] * rightIn;
+      let mz = fwdXZ[2] * fwdIn + rightXZ[2] * rightIn;
       const ml = Math.hypot(mx, mz);
       if (ml > 0.001) {
-        camState.at[0] += (mx / ml) * speed;
-        camState.at[2] += (mz / ml) * speed;
+        const clamped = Math.min(1, ml);
+        camState.at[0] += (mx / ml) * speed * clamped;
+        camState.at[2] += (mz / ml) * speed * clamped;
       }
       camState.vel[1] -= 24 * dt;
       camState.at[1] += camState.vel[1] * dt;
@@ -268,7 +270,7 @@ export function createCameraController({ canvas, initialMapId, initialZombies, s
       const eyeH = 1.75;
       if (camState.at[1] <= floorY + eyeH) {
         camState.at[1] = floorY + eyeH;
-        camState.vel[1] = camState.keys.has("Space") ? 9.5 : 0;
+        camState.vel[1] = (camState.keys.has("Space") || camState.padJump) ? 9.5 : 0;
       }
     }
   }

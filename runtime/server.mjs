@@ -1,10 +1,10 @@
 /**
  * server.mjs — serves the whole tree so the browser harness can fetch and
- * import real modules. The file:// preview cannot: it runs neither a module
- * from a relative src nor a fetch of a sibling file.
+ * import real modules. Pass --lan to bind 0.0.0.0 and print LAN / Tailscale URLs.
  */
 import http from "node:http";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -29,7 +29,8 @@ const MT = {
 };
 
 const PORT = Number(process.env.PORT) || 8735;
-const HOST = process.env.HOST || "127.0.0.1";
+const LAN = process.argv.includes("--lan");
+const HOST = process.env.HOST || (LAN ? "0.0.0.0" : "127.0.0.1");
 
 http.createServer((q, s) => {
   let f = path.normalize(path.join(root, decodeURIComponent(q.url.split("?")[0])));
@@ -46,4 +47,17 @@ http.createServer((q, s) => {
     "access-control-allow-origin": "*",
   });
   fs.createReadStream(f).pipe(s);
-}).listen(PORT, HOST, () => console.log(`serving ${root}\n  -> http://${HOST}:${PORT}/runtime/index.html`));
+}).listen(PORT, HOST, () => {
+  console.log(`serving ${root}`);
+  console.log(`  -> http://127.0.0.1:${PORT}/runtime/index.html`);
+  if (HOST === "0.0.0.0") {
+    const nets = os.networkInterfaces();
+    for (const [iface, addrs] of Object.entries(nets)) {
+      for (const a of (addrs || [])) {
+        if (a.family === "IPv4" && !a.internal) {
+          console.log(`  -> http://${a.address}:${PORT}/runtime/index.html (${iface})`);
+        }
+      }
+    }
+  }
+});

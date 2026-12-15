@@ -415,16 +415,17 @@ export function createZombiesController({
       if (zMod?.playSurvival && s.ready && lensThing) {
         const k = camState.keys;
         const p = !camState.paused;
+        const pm = camState.padMove;
         const a = {
           move: {
-            forward: p ? ((k.has("KeyW") ? 1 : 0) - (k.has("KeyS") ? 1 : 0)) : 0,
-            right: p ? ((k.has("KeyD") ? 1 : 0) - (k.has("KeyA") ? 1 : 0)) : 0,
+            forward: p ? Math.max(-1, Math.min(1, ((k.has("KeyW") ? 1 : 0) - (k.has("KeyS") ? 1 : 0)) + (pm?.forward || 0))) : 0,
+            right: p ? Math.max(-1, Math.min(1, ((k.has("KeyD") ? 1 : 0) - (k.has("KeyA") ? 1 : 0)) + (pm?.right || 0))) : 0,
           },
-          fire: zBtn("fire", p && camState.mouseDownL),
-          alt: zBtn("alt", p && camState.mouseDownR),
-          det: zBtn("det", p && k.has("KeyE")),
-          jump: zBtn("jump", p && k.has("Space")),
-          lower: zBtn("lower", p && (k.has("KeyC") || k.has("ControlLeft"))),
+          fire: zBtn("fire", p && (camState.mouseDownL || camState.padFire)),
+          alt: zBtn("alt", p && (camState.mouseDownR || camState.padAlt)),
+          det: zBtn("det", p && (k.has("KeyE") || camState.padUse)),
+          jump: zBtn("jump", p && (k.has("Space") || camState.padJump)),
+          lower: zBtn("lower", p && (k.has("KeyC") || k.has("ControlLeft") || camState.padCrouch)),
           run: zBtn("run", p && (k.has("ShiftLeft") || k.has("ShiftRight"))),
           hook: zBtn("hook", false),
           stunts: zBtn("stunts", false),
@@ -434,7 +435,7 @@ export function createZombiesController({
           three: zBtn("three", p && k.has("Digit3")),
           four: zBtn("four", p && k.has("Digit4")),
           five: zBtn("five", p && k.has("Digit5")),
-          replay: zBtn("replay", p && k.has("KeyR")),
+          replay: zBtn("replay", p && (k.has("KeyR") || camState.padReload)),
           next: zBtn("next", p && k.has("KeyQ")),
           site: zBtn("site", p && k.has("KeyV")),
           fly: zBtn("fly", false),
