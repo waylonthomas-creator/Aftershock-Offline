@@ -1,0 +1,417 @@
+/**
+ * hud.mjs — HUD element wiring, map switcher, toast notifications,
+ * live stats readout, GLB file picker / drag-and-drop, and Inspector drawer.
+ */
+import { MAP_VIEWS, MAP_LANDMARKS, ZOMBIE_MAPS } from "./camera.mjs";
+import { WEAPONS } from "./weapons.mjs";
+
+export const el = id => document.getElementById(id);
+export const fmt = n => n >= 1e6 ? (n / 1e6).toFixed(2) + " M" : n >= 1e3 ? (n / 1e3).toFixed(1) + " k" : String(n | 0);
+
+export function createHudController() {
+  const log = [];
+  let toastTimer = 0;
+
+  function say(m) {
+    log.push(m);
+    const node = el("log");
+    if (node) { node.textContent = log.join("\n"); node.scrollTop = 1e9; }
+  }
+
+  function showToast(msg) {
+    const node = el("toast");
+    if (!node) return;
+    node.textContent = msg;
+    node.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => node.classList.remove("show"), 2200);
+  }
+
+  function updateMapButtons(id) {
+    el("mapSelect").value = String(id);
+    el("btnDemo").textContent = id === 4 ? "Breach Dam [K]" : id === 5 ? "Sink Ship [K]" : "Demo [K]";
+    el("btnDozer").textContent = id === 5 ? "Pumps [B]" : id === 4 ? "Car [B]" : "Dozer [B]";
+    el("btnJet").textContent = id === 5 ? "Pool [J]" : id === 2 ? "Jet [J]" : "Orbital [J]";
+    el("btnHeli").style.display = id === 2 ? "" : "none";
+  }
+
+  function bindControls({
+    s, canvas, device, res, entitiesByComp, changedByComp,
+    gpuWriter, camCtrl, weapCtrl, outbreakEnterMod,
+    glbRenderer, glbModels, onMapSwitch, nextSeed,
+  }) {
+    const { camState, buildCamera, aimRaycast } = camCtrl;
+    const { selectWeapon, cycleVariant, fireTool } = weapCtrl;
+
+    function switchMap(gameId, zombiesOverride = null) {
+      const id = Number(gameId) || 2;
+      const preset = MAP_VIEWS[id] || MAP_VIEWS[2];
+      if (zombiesOverride !== null) camState.zombies = !!zombiesOverride;
+      const useZombies = camState.zombies && ZOMBIE_MAPS.has(id);
+      if ((id === 102 || s.game === 102) && id !== s.game) {
+        const qs = `?map=${id}${useZombies ? "&zombies=1" : ""}`;
+        window.location.href = window.location.pathname + qs;
+        return;
+      }
+      if (camState.zombies && !useZombies) {
+        camState.zombies = false;
+        el("btnZombies").textContent = "Sandbox";
+        el("btnZombies").classList.remove("on");
+      }
+      say(`Switching map -> ${preset.name}${useZombies ? " (ZOMBIES)" : ""} (game=${id})`);
+      gpuWriter.resetRowCounters();
+      if (device && res) {
+        const enc = device.createCommandEncoder();
+        for (const bname of ["cityFxSolids", "cityFxLoose", "cityFxGreen", "cityFxPanes", "cityFxBank", "cityFxGranules", "paneSeen", "flecks", "flashes", "armedFlight", "spillway", "foldWindows", "surveyPosts"]) {
+          const b = res.buffers.byName.get(bname);
+          if (b) enc.clearBuffer(b);
+        }
+        device.queue.submit([enc.finish()]);
+      }
+      entitiesByComp.set("strike", new Set());
+      changedByComp.set("strike", []);
+      if (useZombies) {
+        globalThis.room.name = `.solo-z${id}-00000000000000000000000000000000`;
+        s.zombies = true;
+        camState.fly = false;
+        el("btnMode").textContent = "Walk [F]";
+        el("btnMode").classList.remove("on");
+        outbreakEnterMod?.enterZombies?.();
+      } else {
+        const prefix = id >= 100 ? "m" + id.toString(36) + "-" : id === 5 ? "cap-" : id === 4 ? "rip-" : "";
+        globalThis.room.name = `.solo-${prefix}offline00000000000000000000000000`;
+        s.zombies = false;
+      }
+      s.opted = true;
+      s.admitted = true;
+      if (s.game === id) s.game = -1;
+      s.nextGame = id;
+      camState.at = camState.fly ? [...preset.at] : [...preset.walkAt];
+      camState.vel = [0, 0, 0];
+      camState.yaw = preset.yaw;
+      camState.pitch = preset.pitch;
+      camState.viewIdx = 0;
+      camState.grapple = null;
+      s.driving = false;
+      s.onboard = false;
+      onMapSwitch?.();
+      updateMapButtons(id);
+      showToast(`Map: ${preset.name}${useZombies ? " (Zombies)" : ""}`);
+    }
+    window.__switchMap = switchMap;
+    window.__fireTool = fireTool;
+
+    el("mapSelect").addEventListener("change", e => switchMap(e.target.value));
+    el("btnReset").addEventListener("click", () => switchMap(s.game || 2));
+    el("btnDetonate").addEventListener("click", () => fireTool(4, true));
+    el("btnDemo").addEventListener("click", () => fireTool(8, false));
+    el("btnZombies").addEventListener("click", () => {
+      const cur = Number(el("mapSelect").value) || 2;
+      const targetMap = ZOMBIE_MAPS.has(cur) ? cur : 2;
+      camState.zombies = !camState.zombies;
+      el("btnZombies").textContent = camState.zombies ? "Zombies" : "Sandbox";
+      el("btnZombies").classList.toggle("on", camState.zombies);
+      if (camState.zombies && !camState.night) el("btnNight").click();
+      switchMap(targetMap, camState.zombies);
+    });
+    el("btnShadows").addEventListener("click", () => {
+      camState.shadows = !camState.shadows;
+      el("btnShadows").classList.toggle("on", camState.shadows);
+    });
+    el("btnGlbCars").addEventListener("click", () => {
+      camState.glbCars = !camState.glbCars;
+      el("btnGlbCars").classList.toggle("on", camState.glbCars);
+      showToast(camState.glbCars ? "HD GLB Cars ON (drop any .glb onto canvas!)" : "HD GLB Cars OFF (voxel cars)");
+    });
+    el("btnLoadGlb").addEventListener("click", () => el("glbFileInput")?.click());
+    el("btnMode").addEventListener("click", () => {
+      camState.fly = !camState.fly;
+      el("btnMode").textContent = camState.fly ? "Fly [F]" : "Walk [F]";
+      el("btnMode").classList.toggle("on", camState.fly);
+      if (!camState.fly) {
+        const preset = MAP_VIEWS[s.game] || MAP_VIEWS[2];
+        if (camState.at[1] > 20) camState.at = [...preset.walkAt];
+        camState.vel = [0, 0, 0];
+      }
+    });
+    el("btnNight").addEventListener("click", () => {
+      camState.night = !camState.night;
+      s.night = camState.night;
+      el("btnNight").textContent = camState.night ? "Night [N]" : "Day [N]";
+      el("btnNight").classList.toggle("on", camState.night);
+    });
+    el("btnStorm").addEventListener("click", () => {
+      camState.storm = !camState.storm;
+      s.storm = camState.storm;
+      el("btnStorm").textContent = camState.storm ? "Storm [R]" : "Clear [R]";
+      el("btnStorm").classList.toggle("on", camState.storm);
+      showToast(camState.storm ? "Storm Front Incoming!" : "Weather Cleared");
+    });
+    el("btnSlow").addEventListener("click", () => {
+      camState.slow = !camState.slow;
+      s.slow = camState.slow;
+      globalThis.time.scale = camState.slow ? 0.25 : 1.0;
+      el("btnSlow").textContent = camState.slow ? "0.25x [T]" : "1x [T]";
+      el("btnSlow").classList.toggle("on", camState.slow);
+      showToast(camState.slow ? "Slow-Motion (0.25x)" : "Normal Speed (1x)");
+    });
+    el("btnView").addEventListener("click", () => {
+      const list = MAP_LANDMARKS[s.game] || MAP_LANDMARKS[2];
+      camState.viewIdx = (camState.viewIdx + 1) % list.length;
+      const v = list[camState.viewIdx];
+      camState.at = [...v.at];
+      camState.vel = [0, 0, 0];
+      camState.yaw = v.yaw;
+      camState.pitch = v.pitch;
+      camState.grapple = null;
+      showToast(`View: ${v.name}`);
+    });
+    el("btnLoads").addEventListener("click", () => {
+      camState.loads = !camState.loads;
+      s.scan = camState.loads;
+      el("btnLoads").classList.toggle("on", camState.loads);
+      showToast(camState.loads ? "Structural Load X-Ray ON" : "Structural Load X-Ray OFF");
+    });
+    el("btnDozer").addEventListener("click", () => {
+      if (s.game === 5) {
+        globalThis.spawn({ strike: { v: s.game, tick: Math.max(1, Math.floor(globalThis.time.now * 60) + 1), issued: Math.floor(Date.now() * 0.001), owner: s.owner || 1, seed: nextSeed(), tool: 29, x: 5, y: 0, z: 0, ox: 0, oy: 0, oz: 0, dx: 0, dy: 1, dz: 0, mat: 0, alt: false } });
+        showToast("Odyssey Bilge Pumps Engaged!");
+        return;
+      }
+      const myCar = s.status?.road?.vehicles?.find(v => v.owner === s.owner);
+      if (myCar || s.driving) {
+        s.driving = false;
+        fireTool(23, false);
+        updateMapButtons(s.game || 2);
+        el("btnDozer").classList.remove("on");
+        showToast("Exited Vehicle");
+      } else if (s.game === 2 || s.game === 102) {
+        fireTool(46, false);
+        el("btnDozer").textContent = "Exit Car [B]";
+        el("btnDozer").classList.add("on");
+        showToast("Bulldozer Ready — WASD drive, Shift/LMB ram!");
+      } else {
+        fireTool(21, false);
+        showToast("Boarding nearest car...");
+      }
+    });
+    el("btnHeli").addEventListener("click", () => {
+      if (s.game !== 2) return;
+      const bird = s.status?.bird;
+      if (s.onboard || (bird && bird.pilot === s.owner)) {
+        s.onboard = false;
+        fireTool(19, false);
+        el("btnHeli").textContent = "Heli [H]";
+        el("btnHeli").classList.remove("on");
+        showToast("Ejected from Rescue 41");
+      } else {
+        globalThis.spawn({ strike: { v: s.game, tick: Math.max(1, Math.floor(globalThis.time.now * 60) + 1), issued: Math.floor(Date.now() * 0.001), owner: s.owner || 1, seed: nextSeed(), tool: 16, x: 0, y: 0, z: 0, ox: 0, oy: 0, oz: 0, dx: 0, dy: 0, dz: 1, mat: 1, alt: false } });
+        el("btnHeli").textContent = "Eject [H]";
+        el("btnHeli").classList.add("on");
+        showToast("Boarding Rescue 41 — WASD/Space/C fly, LMB rockets, RMB winch!");
+      }
+    });
+    el("btnJet").addEventListener("click", () => {
+      if (s.game === 5) {
+        globalThis.spawn({ strike: { v: s.game, tick: Math.max(1, Math.floor(globalThis.time.now * 60) + 1), issued: Math.floor(Date.now() * 0.001), owner: s.owner || 1, seed: nextSeed(), tool: 29, x: 2, y: 0, z: 0, ox: 0, oy: 0, oz: 0, dx: 0, dy: 1, dz: 0, mat: 0, alt: false } });
+        showToast("Odyssey Rooftop Pool Breached!");
+      } else if (s.game === 2) {
+        fireTool(41, false);
+        showToast("Fighter Jet Sortie Inbound!");
+      } else {
+        fireTool(6, false);
+        showToast("Orbital Bombardment Locked!");
+      }
+    });
+    el("btnAudio").addEventListener("click", () => {
+      camState.soundOn = !camState.soundOn;
+      s.quiet = !camState.soundOn;
+      el("btnAudio").textContent = camState.soundOn ? "Audio" : "Muted";
+      el("btnAudio").classList.toggle("on", camState.soundOn);
+    });
+    el("btnInspector").addEventListener("click", () => el("drawer").classList.toggle("open"));
+    el("btnCloseDrawer").addEventListener("click", () => el("drawer").classList.remove("open"));
+
+    async function importCustomGlbFile(file) {
+      if (!file || !glbRenderer) return;
+      try {
+        showToast(`Loading ${file.name}...`);
+        const ab = await file.arrayBuffer();
+        const m = await glbRenderer.loadBuffer(ab, file.name, 4.6);
+        glbModels.custom = m;
+        camState.glbCars = true;
+        el("btnGlbCars").classList.add("on");
+        say(`Custom GLB car loaded: ${file.name} (${fmt(m.totalVerts)} verts)`);
+        showToast(`Loaded ${file.name} (${fmt(m.totalVerts)} verts)!`);
+      } catch (e) {
+        say(`Custom GLB err: ${e.message}`);
+        showToast(`GLB error: ${e.message}`);
+      }
+    }
+    el("glbFileInput")?.addEventListener("change", e => importCustomGlbFile(e.target.files?.[0]));
+    window.addEventListener("dragover", e => e.preventDefault());
+    window.addEventListener("drop", e => {
+      e.preventDefault();
+      const f = [...(e.dataTransfer?.files || [])].find(x => /\.glb$/i.test(x.name));
+      if (f) importCustomGlbFile(f);
+    });
+
+    canvas.addEventListener("mousedown", e => {
+      if (e.button === 1) {
+        e.preventDefault();
+        const cam = buildCamera();
+        const hit = aimRaycast(cam, 140);
+        if (hit.hit && hit.d > 2.5) {
+          camState.grapple = [hit.x - cam.forward[0] * 1.4, hit.y + 1.4, hit.z - cam.forward[2] * 1.4];
+          showToast(`Grappling (${hit.d.toFixed(0)} m)...`);
+        }
+        return;
+      }
+      if (e.button === 2) {
+        e.preventDefault();
+        camState.mouseDownR = true;
+        if (s.zombies) return;
+        if (s.onboard) { fireTool(28, false); showToast("Rescue 41 Skyhook!"); return; }
+        const t = weapCtrl.getActiveWeapon()?.tool;
+        if (t === 4 || t === 5 || t === 10 || t === 11 || t === 12 || t === 13) fireTool(null, true);
+        else fireTool(4, true);
+        return;
+      }
+      if (document.pointerLockElement === canvas) {
+        camState.mouseDownL = true;
+        if (s.zombies) return;
+        if (s.onboard) fireTool(18, false);
+        else fireTool();
+        camState.fireCooldown = 0.14;
+      } else {
+        camState.dragging = true;
+        camState.lastX = e.clientX;
+        camState.lastY = e.clientY;
+        try { Promise.resolve(canvas.requestPointerLock?.()).catch(() => {}); } catch {}
+      }
+    });
+    canvas.addEventListener("contextmenu", e => e.preventDefault());
+    window.addEventListener("mouseup", e => {
+      camState.dragging = false;
+      if (e.button === 2) camState.mouseDownR = false;
+      else camState.mouseDownL = false;
+    });
+    window.addEventListener("mousemove", e => {
+      if (document.pointerLockElement === canvas) {
+        camState.yaw -= (e.movementX || 0) * 0.0024;
+        camState.pitch = Math.max(-1.48, Math.min(1.48, camState.pitch - (e.movementY || 0) * 0.0024));
+        return;
+      }
+      if (!camState.dragging) return;
+      const dx = e.clientX - camState.lastX, dy = e.clientY - camState.lastY;
+      camState.lastX = e.clientX; camState.lastY = e.clientY;
+      camState.yaw -= dx * 0.005;
+      camState.pitch = Math.max(-1.48, Math.min(1.48, camState.pitch - dy * 0.005));
+    });
+    canvas.addEventListener("wheel", e => {
+      e.preventDefault();
+      const cam = buildCamera();
+      const step = -Math.sign(e.deltaY) * 6;
+      for (let i = 0; i < 3; i++) camState.at[i] += cam.forward[i] * step;
+    }, { passive: false });
+
+    window.addEventListener("keydown", e => {
+      if (e.target && (e.target.tagName === "SELECT" || e.target.tagName === "INPUT")) return;
+      camState.keys.add(e.code);
+      const wIdx = WEAPONS.findIndex(w => w.code === e.code);
+      if (wIdx >= 0) {
+        selectWeapon(wIdx);
+        if (e.code === "KeyK") fireTool(8, false);
+      } else if (e.code === "Tab") {
+        e.preventDefault();
+        cycleVariant();
+      } else if (e.code === "KeyF") el("btnMode").click();
+      else if (e.code === "KeyN") el("btnNight").click();
+      else if (e.code === "KeyR") el("btnStorm").click();
+      else if (e.code === "KeyT") el("btnSlow").click();
+      else if (e.code === "KeyM") el("btnView").click();
+      else if (e.code === "KeyV") el("btnLoads").click();
+      else if (e.code === "KeyB") el("btnDozer").click();
+      else if (e.code === "KeyH") el("btnHeli").click();
+      else if (e.code === "KeyJ") el("btnJet").click();
+      else if (e.code === "KeyU") {
+        const cam = buildCamera();
+        const hit = aimRaycast(cam, 140);
+        if (hit.hit && hit.d > 2.5) {
+          camState.grapple = [hit.x - cam.forward[0] * 1.4, hit.y + 1.4, hit.z - cam.forward[2] * 1.4];
+          showToast(`Grappling (${hit.d.toFixed(0)} m)...`);
+        }
+      } else if (e.code === "KeyY" && s.game === 2) {
+        fireTool(36, false);
+        setTimeout(() => fireTool(37, false), 150);
+        showToast("North Pier Wrecking Ball Released!");
+      } else if (e.code === "KeyX") {
+        switchMap(s.game || 2);
+      } else if (e.code === "KeyE" && !camState.fly) {
+        fireTool(4, true);
+      } else if (e.code === "Enter") {
+        fireTool();
+      }
+    });
+    window.addEventListener("keyup", e => camState.keys.delete(e.code));
+
+    return { switchMap };
+  }
+
+  function updateStats({ cam, aim, counts, s, burstsThing, ordnanceThing, fpsVal }) {
+    el("aimDist").textContent = aim.hit ? `${aim.d.toFixed(1)} m` : "sky";
+    el("stSlabs").textContent = fmt(counts.liveSolidRows);
+    el("stLoose").textContent = fmt(counts.liveLooseRows);
+    el("stAwake").textContent = String(s.stats?.awake || 0);
+    const tons = (s.stats?.kg || 0) / 1000;
+    el("stRemoved").textContent = tons >= 1 ? `${tons.toFixed(0)} t` : fmt(s.stats?.removed || 0);
+    const fxCount = (burstsThing?.bursts?.count || 0) + (ordnanceThing?.ordnance?.count || 0);
+    el("stFx").textContent = String(fxCount);
+    el("stFps").textContent = String(fpsVal);
+  }
+
+  function renderInspector(r, host, sch, env) {
+    const card = (k, v, sub) => `<div class=c><b>${v}</b><span>${k}</span>${sub ? `<i>${sub}</i>` : ""}</div>`;
+    const modBytes = r.shaders.reduce((a, s) => a + s.bytes, 0);
+    el("cards").innerHTML = [
+      card("tools loaded", r.loaded.length, `of ${r.tools}`),
+      card("failed", r.failed.length + r.missing.length, "import or alloc"),
+      card("shaders clean", `${env.compileReport.ok.length}/${env.compileReport.total}`, fmt(modBytes) + " B source"),
+      card("pipelines", env.drawInfo?.pipelines || 0, "created"),
+      card("passes", r.passes, r.ahead + " ahead"),
+      card("tables", host.tables.size, fmt(host.stats.tableBytes) + " B"),
+      card("textures", host.textures.size, fmt(host.stats.textureBytes) + " B"),
+      card("exported fns", r.fns, "step/mesh/…"),
+      card("frame 1", env.frame.ran + " ran", env.frame.skipped + " skipped"),
+      card("mode", env.gpuName.includes("WebGPU") ? "WebGPU" : "report", env.gpuName),
+      card("load time", r.ms.toFixed(0) + " ms", ""),
+    ].join("");
+
+    const rows = [...r.loaded].sort((a, b) => b.shaderBytes - a.shaderBytes).map(t =>
+      `<tr><td class=m>${t.name}</td><td>${t.keys.map(k => `<em>${k}</em>`).join("")}</td>
+        <td class=n>${t.passes}</td><td class=n>${t.tables}</td><td class=n>${t.textures}</td>
+        <td class=n>${t.fns}</td><td class=n>${t.shaderBytes ? fmt(t.shaderBytes) : "–"}</td>
+        <td class=e>${t.errors.join("; ")}</td></tr>`);
+    el("tools").innerHTML = rows.join("");
+
+    const bad = [...r.missing.map(m => [m.tool, m.error]), ...r.failed.map(m => [m.tool, m.error])];
+    el("bad").innerHTML = bad.map(([n, e]) => `<tr><td class=m>${n}</td><td class=e>${(e || "").slice(0, 200)}</td></tr>`).join("");
+    el("count").textContent = r.loaded.length + " / " + r.tools;
+
+    el("passlist").innerHTML = sch.order().map(p =>
+      `<tr><td class=m>${p.tool}</td><td>${p.label || ""}</td>
+       <td>${p.ahead ? "<em>ahead</em>" : ""}</td>
+       <td class=n>${p.ran ? p.n : "–"}</td>
+       <td class=e>${(p.targets || []).join(",")}</td>
+       <td class=e>${p.error || ""}</td></tr>`).join("");
+  }
+
+  return {
+    say,
+    showToast,
+    updateMapButtons,
+    bindControls,
+    updateStats,
+    renderInspector,
+  };
+}
