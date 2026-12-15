@@ -271,8 +271,14 @@ function makeTextures(device) {
   t3d(4, "rgba16float");
   // bindings 5-7: developed, negative, imageOwners
   for (const i of [5, 6, 7]) t2d(i);
-  // binding 8: silverFace — texture_cube<f32> (6 array layers!)
-  t2dArray(8, 6);
+  // binding 8: silverFace — 256x256x6 rgba16float real-time reflection cubemap!
+  tex[8] = device.createTexture({
+    label: "env.silverFace",
+    size: [256, 256, 6],
+    dimension: "2d",
+    format: "rgba16float",
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
+  });
   // bindings 9-10: lightSources, diffuseField (texture_3d<f32>)
   t3d(9, "rgba16float"); t3d(10, "rgba16float");
   // binding 11: wallDepth (1x1 placeholder)
@@ -493,17 +499,27 @@ function makeStorage(device, name) {
 export function buildBindGroups(device) {
   const cameraBuf = device.createBuffer({ size: 176, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const portalCameraBuf = device.createBuffer({ size: 176, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const cubeCameraBuf = device.createBuffer({ size: 176, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const sunCameraBuf = device.createBuffer({ size: 176, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const lensBuf = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const eyeBuf = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const stillPoolBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const hiddenBodiesBuf = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const dynLightsBuf = device.createBuffer({ size: 1168, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const waterBuf = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 
   const storages = STORAGE_NAMES.map(name => makeStorage(device, name));
   const storageByName = new Map(STORAGE_NAMES.map((name, i) => [name, storages[i]]));
   const textures = makeTextures(device);
   const views = makeViews(textures);
+  const silverFaceViews = [0, 1, 2, 3, 4, 5].map(f =>
+    textures[8].createView({ dimension: "2d", baseArrayLayer: f, arrayLayerCount: 1 })
+  );
+  const silverDepthTex = device.createTexture({
+    label: "env.silverDepth",
+    size: [256, 256, 1], dimension: "2d", format: "depth24plus",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT,
+  });
   const portalDepthTex = device.createTexture({
     label: "portal.foldDepth",
     size: [512, 512, 1], dimension: "2d", format: "depth24plus",
@@ -516,9 +532,11 @@ export function buildBindGroups(device) {
   };
 
   return {
-    buffers: { camera: cameraBuf, portalCamera: portalCameraBuf, sunCamera: sunCameraBuf, lens: lensBuf, eye: eyeBuf, stillPool: stillPoolBuf, hiddenBodies: hiddenBodiesBuf, water: waterBuf, storages, byName: storageByName },
+    buffers: { camera: cameraBuf, portalCamera: portalCameraBuf, cubeCamera: cubeCameraBuf, sunCamera: sunCameraBuf, lens: lensBuf, eye: eyeBuf, stillPool: stillPoolBuf, hiddenBodies: hiddenBodiesBuf, dynLights: dynLightsBuf, water: waterBuf, storages, byName: storageByName },
     textures,
     views,
+    silverFaceViews,
+    silverDepthView: silverDepthTex.createView(),
     shadowDepthView: views[12],
     portalColorView: views[23],
     portalDepthView: portalDepthTex.createView(),
@@ -626,7 +644,7 @@ function layoutEntryFor(d) {
 function resourceEntryFor(d, resources, device) {
   const { buffers, views, samplers } = resources;
   if (d.group === 0) {
-    const map = [buffers.camera, buffers.lens, buffers.eye, buffers.stillPool, buffers.hiddenBodies];
+    const map = [buffers.camera, buffers.lens, buffers.eye, buffers.stillPool, buffers.hiddenBodies, buffers.dynLights];
     return { binding: d.binding, resource: { buffer: map[d.binding] } };
   }
   if (d.group === 1) {
@@ -919,12 +937,17 @@ struct Camera {
   resolution: vec2f, matrix: mat4x4f, service: Service,
 }
 struct WaterParams { level: f32, waveAmp: f32, tropical: f32, _pad: f32, deep: vec4f }
+struct DynLight { posRadius: vec4f, colorInt: vec4f, dirCone: vec4f }
+struct DynLights { cfg: vec4f, lights: array<DynLight, 24> }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var<uniform> eyeMatrix: mat4x4f;
 @group(0) @binding(2) var<uniform> water: WaterParams;
 @group(0) @binding(3) var<storage, read> cityFxSun: array<vec4f>;
 @group(0) @binding(4) var cityFxDepth: texture_depth_2d;
 @group(0) @binding(5) var shadowSampler: sampler_comparison;
+@group(0) @binding(6) var silverFace: texture_cube<f32>;
+@group(0) @binding(7) var linearSampler: sampler;
+@group(0) @binding(8) var<uniform> dynLights: DynLights;
 
 struct VOut { @builtin(position) pos: vec4f, @location(0) at: vec3f }
 
@@ -935,17 +958,18 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) at: vec3f }
 }
 
 fn waveH(p: vec2f, t: f32) -> f32 {
-  let a = sin(p.x * 0.28 + p.y * 0.19 + t * 1.45) * 0.45;
-  let b = sin(p.x * -0.41 + p.y * 0.53 + t * 2.10) * 0.30;
-  let c = sin(p.x * 0.92 + p.y * -0.77 + t * 3.15) * 0.16;
-  let d = sin(p.x * 1.85 + p.y * 1.62 - t * 4.20) * 0.09;
-  return (a + b + c + d) * water.waveAmp;
+  let a = sin(p.x * 0.24 + p.y * 0.17 + t * 1.45) * 0.42;
+  let b = sin(p.x * -0.39 + p.y * 0.51 + t * 2.10) * 0.28;
+  let c = sin(p.x * 0.88 + p.y * -0.73 + t * 3.15) * 0.15;
+  let d = sin(p.x * 1.75 + p.y * 1.54 - t * 4.20) * 0.08;
+  let e = sin(p.x * -3.10 + p.y * 2.65 + t * 5.40) * 0.04;
+  return (a + b + c + d + e) * water.waveAmp;
 }
 
 @fragment fn fs_water(o: VOut) -> @location(0) vec4f {
   let t = camera.time;
   let p = o.at.xz;
-  let e = 0.25;
+  let e = 0.22;
   let h0 = waveH(p, t);
   let hx = waveH(p + vec2f(e, 0.0), t);
   let hz = waveH(p + vec2f(0.0, e), t);
@@ -969,22 +993,46 @@ fn waveH(p: vec2f, t: f32) -> f32 {
   let r = reflect(-viewDir, n);
   let skyDay = mix(vec3f(0.58, 0.74, 0.90), vec3f(0.18, 0.40, 0.76), pow(clamp(r.y, 0.0, 1.0), 0.6));
   let skyNight = mix(vec3f(0.05, 0.09, 0.16), vec3f(0.015, 0.03, 0.08), clamp(r.y, 0.0, 1.0));
-  let refl = mix(skyDay, skyNight, night);
+  let skyRefl = mix(skyDay, skyNight, night);
+  let cubeRefl = textureSampleLevel(silverFace, linearSampler, r, 0.0).rgb;
+  let hasEnv = step(1e-5, dot(cubeRefl, cubeRefl)) * step(0.5, dynLights.cfg.y);
+  let refl = mix(skyRefl, cubeRefl, hasEnv * 0.85);
 
+  // Beer-Lambert coastal depth gradient + crest foam
   let deepCol = mix(water.deep.rgb, vec3f(0.01, 0.03, 0.06), night * 0.85);
-  let shallowTint = mix(vec3f(0.06, 0.28, 0.34), vec3f(0.08, 0.45, 0.48), water.tropical) * (1.0 - night * 0.85);
-  let bodyCol = mix(deepCol, shallowTint, clamp(0.35 + 0.65 * shadow, 0.0, 1.0));
+  let shallowTint = mix(vec3f(0.05, 0.30, 0.36), vec3f(0.06, 0.52, 0.54), water.tropical) * (1.0 - night * 0.85);
+  let bodyCol = mix(deepCol, shallowTint, clamp(0.30 + 0.70 * shadow, 0.0, 1.0));
+  let crest = clamp(h0 / max(0.05, water.waveAmp) * 0.5 + 0.5, 0.0, 1.0);
+  let foam = smoothstep(0.76, 0.96, crest) * (0.35 + 0.65 * shadow) * (1.0 - night * 0.7);
 
   let halfV = normalize(sunDir + viewDir);
-  let spec = pow(max(0.0, dot(n, halfV)), 140.0) * shadow * mix(2.2, 0.35, night);
+  let spec = pow(max(0.0, dot(n, halfV)), 160.0) * shadow * mix(2.4, 0.35, night);
   let sunCol = mix(vec3f(1.0, 0.94, 0.82), vec3f(0.35, 0.48, 0.72), night);
 
-  var col = mix(bodyCol, refl, fresnel * 0.78) + sunCol * spec;
+  // Dynamic light shimmer on water (explosions, headlights, flashlight)
+  var dynShimmer = vec3f(0.0);
+  if (dynLights.cfg.z > 0.5) {
+    let cnt = min(24u, u32(max(0.0, dynLights.cfg.x)));
+    for (var i: u32 = 0u; i < cnt; i = i + 1u) {
+      let L = dynLights.lights[i];
+      let toL = L.posRadius.xyz - o.at;
+      let d = length(toL);
+      if (d >= L.posRadius.w) { continue; }
+      let ld = toL / max(d, 0.001);
+      let hv = normalize(ld + viewDir);
+      let sp = pow(max(0.0, dot(n, hv)), 48.0);
+      let fall = clamp(1.0 - d / L.posRadius.w, 0.0, 1.0);
+      dynShimmer += L.colorInt.rgb * L.colorInt.w * fall * fall * sp * 0.65;
+    }
+  }
+
+  var col = mix(bodyCol, refl, fresnel * 0.80) + sunCol * spec + dynShimmer;
+  col = mix(col, vec3f(0.86, 0.92, 0.96), foam * 0.48);
   let dist = length(o.at - camera.at);
   let fog = 1.0 - exp(-dist * 0.0018);
   let skyFog = mix(vec3f(0.45, 0.62, 0.82), vec3f(0.04, 0.07, 0.13), night);
   col = pow(clamp(mix(col, skyFog, fog * 0.72), vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2));
-  return vec4f(col, 0.92);
+  return vec4f(col, 0.93);
 }
 `;
   const module = device.createShaderModule({ label: "water.builtin", code });
@@ -997,6 +1045,9 @@ fn waveH(p: vec2f, t: f32) -> f32 {
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "read-only-storage" } },
       { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "depth", viewDimension: "2d" } },
       { binding: 5, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "comparison" } },
+      { binding: 6, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float", viewDimension: "cube" } },
+      { binding: 7, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
+      { binding: 8, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
     ],
   });
   const bg = device.createBindGroup({
@@ -1009,6 +1060,9 @@ fn waveH(p: vec2f, t: f32) -> f32 {
       { binding: 3, resource: { buffer: resources.buffers.byName.get("cityFxSun") } },
       { binding: 4, resource: resources.views[12] },
       { binding: 5, resource: resources.samplers[28] },
+      { binding: 6, resource: resources.views[8] },
+      { binding: 7, resource: resources.samplers[27] },
+      { binding: 8, resource: { buffer: resources.buffers.dynLights } },
     ],
   });
   const pipeline = device.createRenderPipeline({
@@ -1469,16 +1523,225 @@ export function uploadPostParams(device, postState, { bloom = 1, vignette = 1, h
   device.queue.writeBuffer(postState.uniformBuf, 0, f);
 }
 
+export function uploadDynLights(device, buffers, { lights = [], reflectionsOn = true, dynLightsOn = true, wetness = 0 }) {
+  if (!buffers?.dynLights) return;
+  const f = new Float32Array(292);
+  const cnt = Math.min(24, lights.length);
+  f[0] = cnt;
+  f[1] = reflectionsOn ? 1.0 : 0.0;
+  f[2] = dynLightsOn ? 1.0 : 0.0;
+  f[3] = Math.max(0, Math.min(1, wetness));
+  for (let i = 0; i < cnt; i++) {
+    const L = lights[i];
+    const base = 4 + i * 12;
+    f[base + 0] = L.pos[0]; f[base + 1] = L.pos[1]; f[base + 2] = L.pos[2]; f[base + 3] = L.radius || 16;
+    f[base + 4] = L.color[0]; f[base + 5] = L.color[1]; f[base + 6] = L.color[2]; f[base + 7] = L.intensity ?? 1.0;
+    if (L.dir) {
+      f[base + 8] = L.dir[0]; f[base + 9] = L.dir[1]; f[base + 10] = L.dir[2]; f[base + 11] = L.coneCos ?? 0.75;
+    } else {
+      f[base + 11] = -1.0;
+    }
+  }
+  device.queue.writeBuffer(buffers.dynLights, 0, f);
+}
+
+const CUBE_FACES = [
+  { forward: [ 1,  0,  0], up: [0, 1,  0], right: [ 0, 0, -1] }, // +X
+  { forward: [-1,  0,  0], up: [0, 1,  0], right: [ 0, 0,  1] }, // -X
+  { forward: [ 0,  1,  0], up: [0, 0, -1], right: [ 1, 0,  0] }, // +Y
+  { forward: [ 0, -1,  0], up: [0, 0,  1], right: [ 1, 0,  0] }, // -Y
+  { forward: [ 0,  0,  1], up: [0, 1,  0], right: [ 1, 0,  0] }, // +Z
+  { forward: [ 0,  0, -1], up: [0, 1,  0], right: [-1, 0,  0] }, // -Z
+];
+
+export function uploadCubeFaceCamera(device, buffers, origin, faceIdx, camMeta) {
+  const b = CUBE_FACES[faceIdx % 6];
+  const cam = new ArrayBuffer(176);
+  const cf = new Float32Array(cam);
+  const put3 = (byteOff, v) => { const fi = byteOff / 4; cf[fi] = v[0]; cf[fi + 1] = v[1]; cf[fi + 2] = v[2]; };
+  put3(0, origin);
+  put3(16, b.forward);
+  put3(32, b.up);
+  put3(48, b.right);
+  cf[15] = Math.PI * 0.5;
+  cf[16] = 1.0;
+  cf[17] = 0.2;
+  cf[18] = 800;
+  cf[19] = camMeta.time || 0;
+  cf[22] = 256; cf[23] = 256;
+  const mv = new Float32Array(computeViewProjection({
+    at: origin, forward: b.forward, up: b.up, right: b.right,
+    fov: Math.PI * 0.5, aspect: 1.0, near: 0.2, far: 800,
+  }));
+  for (let i = 0; i < 16; i++) cf[24 + i] = mv[i];
+  cf[40] = camMeta.nightfall || 0;
+  cf[41] = camMeta.storm || 0;
+  device.queue.writeBuffer(buffers.cubeCamera, 0, cam);
+}
+
 /**
- * Render one frame: optional 2048x2048 shadow depth pass, optional 512x512 live portal pass,
- * HDR main color+depth pass, and optional fullscreen post-processing pass.
+ * Self-contained 256x256 cubemap renderer (sky + standing city) that NEVER binds silverFace
+ * so there is zero WebGPU texture read/write hazard.
+ */
+export function createCubeEnvPipelines(device, resources) {
+  const code = /* wgsl */`
+struct Service { x: f32, y: f32, z: f32, w: f32 }
+struct Camera {
+  at: vec3f, forward: vec3f, up: vec3f, right: vec3f,
+  fov: f32, aspect: f32, near: f32, far: f32, time: f32, space: u32,
+  resolution: vec2f, matrix: mat4x4f, service: Service,
+}
+@group(0) @binding(0) var<uniform> camera: Camera;
+@group(0) @binding(1) var<storage, read> cityFxSolids: array<vec4u>;
+@group(0) @binding(2) var<storage, read> cityFxPaint: array<vec4f>;
+@group(0) @binding(3) var<storage, read> cityFxSun: array<vec4f>;
+
+struct SkyOut { @builtin(position) pos: vec4f, @location(0) dir: vec3f }
+@vertex fn vs_csky(@builtin(vertex_index) vi: u32) -> SkyOut {
+  let c = array<vec2f, 4>(vec2f(-1., -1.), vec2f(1., -1.), vec2f(-1., 1.), vec2f(1., 1.))[vi % 4u];
+  let rd = normalize(camera.forward + camera.right * c.x + camera.up * c.y);
+  return SkyOut(vec4f(c, 0.9999, 1.0), rd);
+}
+@fragment fn fs_csky(i: SkyOut) -> @location(0) vec4f {
+  let rd = normalize(i.dir);
+  let y = clamp(rd.y, -0.2, 1.0);
+  let night = camera.service.x;
+  let storm = camera.service.y;
+  let dayCol = mix(vec3f(0.62, 0.76, 0.92), vec3f(0.14, 0.36, 0.74), pow(max(0.0, y), 0.65));
+  let nightCol = mix(vec3f(0.05, 0.08, 0.14), vec3f(0.015, 0.025, 0.06), max(0.0, y));
+  var col = mix(dayCol, nightCol, night);
+  col = mix(col, vec3f(0.28, 0.32, 0.38) * (1.0 - night * 0.75), storm * 0.55);
+  return vec4f(col, 1.0);
+}
+
+struct CityOut {
+  @builtin(position) pos: vec4f,
+  @location(0) at: vec3f,
+  @location(1) n: vec3f,
+  @location(2) @interpolate(flat) mat: u32,
+}
+@vertex fn vs_ccity(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -> CityOut {
+  let row = inst / 3u;
+  let ax = inst % 3u;
+  let entry = cityFxSolids[row];
+  var o: CityOut;
+  if (entry.w == 0u) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
+  let xLo = f32(entry.x & 65535u) * 0.0625 - 2048.0;
+  let xHi = f32(entry.x >> 16u) * 0.0625 - 2048.0;
+  let yLo = f32(entry.y & 65535u) * 0.0625 - 2048.0;
+  let yHi = f32(entry.y >> 16u) * 0.0625 - 2048.0;
+  let zLo = f32(entry.z & 65535u) * 0.0625 - 2048.0;
+  let zHi = f32(entry.z >> 16u) * 0.0625 - 2048.0;
+  let lo = vec3f(xLo, yLo, zLo);
+  let hi = vec3f(xHi, yHi, zHi);
+  let basis = array<vec3f, 3>(vec3f(1.,0.,0.), vec3f(0.,1.,0.), vec3f(0.,0.,1.));
+  let un = basis[ax];
+  let ua = basis[(ax + 1u) % 3u];
+  let ub = basis[(ax + 2u) % 3u];
+  let center = (lo + hi) * 0.5;
+  let sign = select(0.0, 1.0, dot(camera.at - center, un) > 0.0);
+  let j = vi % 4u;
+  let u = un * sign + ua * f32(j & 1u) + ub * f32(j >> 1u);
+  let pt = select(lo, hi, u > vec3f(0.5));
+  o.pos = camera.matrix * vec4f(pt, 1.0);
+  o.at = pt;
+  o.n = un * (sign * 2.0 - 1.0);
+  o.mat = entry.w & 127u;
+  return o;
+}
+@fragment fn fs_ccity(i: CityOut) -> @location(0) vec4f {
+  let night = camera.service.x;
+  let sunDir = normalize(cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0));
+  let ndl = max(0.0, dot(i.n, sunDir));
+  var base = vec3f(0.45, 0.44, 0.42);
+  if (i.mat < 64u) {
+    let p = cityFxPaint[i.mat].rgb;
+    if (dot(p, p) > 0.001) { base = p; }
+  } else {
+    base = vec3f(0.24, 0.30, 0.38);
+  }
+  var col = base * mix(0.32 + 0.95 * ndl, 0.07 + 0.10 * ndl, night);
+  if (i.mat >= 64u && night > 0.05 && abs(i.n.y) < 0.5) {
+    let fy = fract(i.at.y / 3.6);
+    let fx = fract((i.at.x + i.at.z) / 2.8);
+    let win = step(0.25, fy) * step(0.15, fx) * step(fx, 0.85);
+    col += vec3f(0.95, 0.72, 0.42) * win * night * 0.55;
+  }
+  return vec4f(col, 1.0);
+}
+`;
+  const module = device.createShaderModule({ label: "cubeEnv.builtin", code });
+  const bgl = device.createBindGroupLayout({
+    label: "cubeEnv.bgl",
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
+      { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: "read-only-storage" } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "read-only-storage" } },
+      { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "read-only-storage" } },
+    ],
+  });
+  const bg = device.createBindGroup({
+    label: "cubeEnv.bg",
+    layout: bgl,
+    entries: [
+      { binding: 0, resource: { buffer: resources.buffers.cubeCamera } },
+      { binding: 1, resource: { buffer: resources.buffers.byName.get("cityFxSolids") } },
+      { binding: 2, resource: { buffer: resources.buffers.byName.get("cityFxPaint") } },
+      { binding: 3, resource: { buffer: resources.buffers.byName.get("cityFxSun") } },
+    ],
+  });
+  const layout = device.createPipelineLayout({ bindGroupLayouts: [bgl] });
+  const skyPipe = device.createRenderPipeline({
+    label: "cubeSky.pipe",
+    layout,
+    vertex: { module, entryPoint: "vs_csky" },
+    fragment: { module, entryPoint: "fs_csky", targets: [{ format: "rgba16float" }] },
+    primitive: { topology: "triangle-strip", cullMode: "none" },
+    depthStencil: { format: "depth24plus", depthWriteEnabled: false, depthCompare: "less-equal" },
+  });
+  const cityPipe = device.createRenderPipeline({
+    label: "cubeCity.pipe",
+    layout,
+    vertex: { module, entryPoint: "vs_ccity" },
+    fragment: { module, entryPoint: "fs_ccity", targets: [{ format: "rgba16float" }] },
+    primitive: { topology: "triangle-strip", cullMode: "none" },
+    depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" },
+  });
+  return { skyPipe, cityPipe, bg };
+}
+
+/**
+ * Render one frame: optional 256x256 cubemap face, optional 2048x2048 shadow depth pass,
+ * optional 512x512 live portal pass, HDR main color+depth pass, and fullscreen post-processing pass.
  */
 export function renderFrame({
-  device, context, depthView, shadowDepthView, shadowDrawCalls,
+  device, context, depthView, cubePass, shadowDepthView, shadowDrawCalls,
   portalColorView, portalDepthView, portalDrawCalls,
   sceneColorView, postPass, drawCalls, clearColor,
 }) {
   const encoder = device.createCommandEncoder();
+  if (cubePass && cubePass.colorView && cubePass.depthView && cubePass.drawCalls?.length) {
+    const cpass = encoder.beginRenderPass({
+      colorAttachments: [{
+        view: cubePass.colorView,
+        loadOp: "clear",
+        storeOp: "store",
+        clearValue: cubePass.clearColor || clearColor || { r: 0.45, g: 0.62, b: 0.82, a: 1 },
+      }],
+      depthStencilAttachment: {
+        view: cubePass.depthView,
+        depthLoadOp: "clear",
+        depthStoreOp: "store",
+        depthClearValue: 1.0,
+      },
+    });
+    for (const dc of cubePass.drawCalls) {
+      cpass.setPipeline(dc.pipeline);
+      for (let i = 0; i < dc.bindGroups.length; i++) cpass.setBindGroup(i, dc.bindGroups[i]);
+      cpass.draw(dc.vertexCount || 4, dc.instanceCount || 1, 0, 0);
+    }
+    cpass.end();
+  }
   if (shadowDepthView && shadowDrawCalls && shadowDrawCalls.length) {
     const spass = encoder.beginRenderPass({
       colorAttachments: [],

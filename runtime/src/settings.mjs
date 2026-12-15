@@ -12,6 +12,8 @@ export const DEFAULT_SETTINGS = {
   invertY: false,
   shadows: true,
   bloom: true,
+  reflections: true,
+  dynLights: true,
   glbCars: true,
   soundOn: true,
   showHint: true,
@@ -39,6 +41,8 @@ export function loadSettings() {
       invertY: p.invertY !== undefined ? !!p.invertY : DEFAULT_SETTINGS.invertY,
       shadows: p.shadows !== undefined ? !!p.shadows : DEFAULT_SETTINGS.shadows,
       bloom: p.bloom !== undefined ? !!p.bloom : DEFAULT_SETTINGS.bloom,
+      reflections: p.reflections !== undefined ? !!p.reflections : DEFAULT_SETTINGS.reflections,
+      dynLights: p.dynLights !== undefined ? !!p.dynLights : DEFAULT_SETTINGS.dynLights,
       glbCars: p.glbCars !== undefined ? !!p.glbCars : DEFAULT_SETTINGS.glbCars,
       soundOn: p.soundOn !== undefined ? !!p.soundOn : DEFAULT_SETTINGS.soundOn,
       showHint: p.showHint !== undefined ? !!p.showHint : DEFAULT_SETTINGS.showHint,
@@ -60,6 +64,8 @@ export function applySettingsToState(settings, { camState, s, el }) {
   camState.invertY = !!settings.invertY;
   camState.shadows = !!settings.shadows;
   camState.bloom = !!settings.bloom;
+  camState.reflections = !!settings.reflections;
+  camState.dynLights = !!settings.dynLights;
   camState.glbCars = !!settings.glbCars;
   camState.soundOn = !!settings.soundOn;
   if (s) s.quiet = !camState.soundOn;
@@ -86,6 +92,8 @@ export function applySettingsToState(settings, { camState, s, el }) {
   syncToggle("btnInvertY", settings.invertY, "Invert Y: ON", "Invert Y: OFF");
   syncToggle("btnShadows", settings.shadows, "Shadows: ON", "Shadows: OFF");
   syncToggle("btnBloom", settings.bloom, "HDR Bloom: ON", "HDR Bloom: OFF");
+  syncToggle("btnReflections", settings.reflections, "Reflections: ON", "Reflections: OFF");
+  syncToggle("btnDynLights", settings.dynLights, "Dynamic Lights: ON", "Dynamic Lights: OFF");
   syncToggle("btnGlbCars", settings.glbCars, "HD GLB Cars: ON", "HD GLB Cars: OFF");
   syncToggle("btnAudio", settings.soundOn, "Audio: ON", "Audio: Muted");
   syncToggle("btnShowHint", settings.showHint, "Top Hint: ON", "Top Hint: OFF");

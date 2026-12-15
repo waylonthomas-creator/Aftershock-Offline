@@ -36,6 +36,9 @@ struct HostLens  { right: vec3f, up: vec3f, forward: vec3f, aperture: f32 }
 // "Use that eye's matrix so turning cannot leave the city a frame behind."
 @group(0) @binding(2) var<uniform> eyeMatrix: mat4x4f;
 @group(0) @binding(4) var<uniform> hiddenBodies: array<vec4u, 4>;
+struct DynLight { posRadius: vec4f, colorInt: vec4f, dirCone: vec4f }
+struct DynLights { cfg: vec4f, lights: array<DynLight, 24> }
+@group(0) @binding(5) var<uniform> dynLights: DynLights;
 fn streetEyeClip(point: vec3f) -> vec4f { return eyeMatrix * vec4f(point, 1.); }
 
 // The per-instance Thing. The glue reads @builtin(instance_index); the
@@ -735,7 +738,29 @@ fn powderAt(p: vec3f) -> f32 { return 0.; }
 fn silverLookup(dir: vec3f, mask: u32) -> vec4f { return vec4f(.5); }
 
 // ---------------------------------------------------------------- bursts.js
-fn firelight(p: vec3f, n: vec3f) -> vec3f { return vec3f(0.); }
+fn firelight(p: vec3f, n: vec3f) -> vec3f {
+  if (dynLights.cfg.z < 0.5) { return vec3f(0.0); }
+  let count = min(24u, u32(max(0.0, dynLights.cfg.x)));
+  var acc = vec3f(0.0);
+  for (var i: u32 = 0u; i < count; i = i + 1u) {
+    let L = dynLights.lights[i];
+    let toL = L.posRadius.xyz - p;
+    let d = length(toL);
+    let r = max(0.5, L.posRadius.w);
+    if (d >= r) { continue; }
+    let ldir = toL / max(d, 0.001);
+    let nd = max(0.16, dot(n, ldir));
+    let fall = clamp(1.0 - d / r, 0.0, 1.0);
+    let att = (fall * fall) / (1.0 + 0.06 * d * d);
+    var spot = 1.0;
+    if (L.dirCone.w > -0.5) {
+      let c = dot(-ldir, normalize(L.dirCone.xyz));
+      spot = smoothstep(L.dirCone.w, min(0.999, L.dirCone.w + 0.18), c);
+    }
+    acc += L.colorInt.rgb * L.colorInt.w * att * spot * nd;
+  }
+  return acc;
+}
 fn parasolDye(m: u32) -> vec3f { return vec3f(.5); }
 fn cityFxAir(p: vec3f) -> vec3f { return vec3f(.5); }
 @group(1) @binding(33) var<storage, read> cityLights: array<vec4f>;
@@ -833,7 +858,14 @@ fn cusp(tan: f32) -> f32 { return 0.; }
 fn lightBank(group: vec3u) -> vec4f { return vec4f(0.); }
 fn studioGroup(at: vec3f) -> vec3u { return vec3u(0u); }
 fn tubeInk(d: f32, aa: f32) -> f32 { return 1. - smoothstep(-aa, aa, d); }
-fn silverTrace(p: vec3f, r: vec3f, rough: f32) -> vec4f { return vec4f(skyWash(r), 1.); }
+fn silverTrace(p: vec3f, r: vec3f, rough: f32) -> vec4f {
+  let sky = skyWash(r);
+  if (dynLights.cfg.y < 0.5) { return vec4f(sky, 1.0); }
+  let cubeCol = textureSampleLevel(silverFace, linearSampler, r, 0.0).rgb;
+  let hasEnv = step(1e-5, dot(cubeCol, cubeCol));
+  let envCol = mix(sky, cubeCol, hasEnv * (1.0 - clamp(rough * 0.85, 0.0, 0.92)));
+  return vec4f(envCol, 1.0);
+}
 
 // ---------------------------------------------------------------- finish.js & beams.js (sketchCoach)
 // @opt LampOptics

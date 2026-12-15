@@ -37,7 +37,16 @@ select option{background:#12171f;color:var(--fg)}
 .stat span{font-size:8.5px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim);white-space:nowrap}
 
 /* Status toast / hint (safely below single-row bar) */
-#hint{position:fixed;top:52px;left:50%;transform:translateX(-50%);background:rgba(12,16,22,.72);backdrop-filter:blur(8px);border:1px solid var(--line);border-radius:99px;padding:3px 12px;font-size:10px;color:#d8e2ee;pointer-events:none;z-index:15;white-space:nowrap}
+#hint{position:fixed;top:52px;left:50%;transform:translateX(-50%);background:rgba(12,16,22,.72);backdrop-filter:blur(8px);border:1px solid var(--line);border-radius:99px;padding:3px 12px;font-size:10px;color:#d8e2ee;pointer-events:none;z-index:15;white-space:nowrap;max-width:calc(100vw - 24px);overflow:hidden;text-overflow:ellipsis}
+@media (max-width:1080px){
+  .bar{gap:4px;padding:4px 7px}
+  .stats{gap:7px;padding:4px 8px}
+  .stat b{font-size:11px}
+  select,button.btn{padding:3px 5px;font-size:10px}
+}
+@media (max-width:920px){
+  .stat.opt{display:none}
+}
 #toast{position:fixed;top:80px;left:50%;transform:translateX(-50%);background:rgba(20,26,36,.88);backdrop-filter:blur(10px);border:1px solid var(--acc);border-radius:99px;padding:4px 14px;font-size:11px;font-weight:700;color:#fff8e8;pointer-events:none;z-index:25;opacity:0;transition:opacity .2s}
 #toast.show{opacity:1}
 
@@ -222,6 +231,7 @@ em{font-style:normal;color:#6f7a87;font-size:9px;border:1px solid var(--line);bo
         <div class="act-label">Atmosphere, Camera & View</div>
         <div class="act-row">
           <button class="btn" id="btnStorm" title="Toggle Rain & Storm (R)">Clear [R]</button>
+          <button class="btn" id="btnFlashlight" title="Toggle Player Flashlight (L)">Flashlight [L]</button>
           <button class="btn" id="btnSlow" title="Toggle Slow-Motion Bullet Time (T)">1x [T]</button>
           <button class="btn" id="btnView" title="Cycle Curated Scenic Viewpoints (M)">View [M]</button>
           <button class="btn" id="btnLoads" title="Toggle Structural Load X-Ray (V)">Loads [V]</button>
@@ -241,9 +251,9 @@ em{font-style:normal;color:#6f7a87;font-size:9px;border:1px solid var(--line);bo
   <div class="stats">
     <div class="stat"><b id="stSlabs">0</b><span>Slabs</span></div>
     <div class="stat"><b id="stLoose">0</b><span>Debris</span></div>
-    <div class="stat"><b id="stAwake">0</b><span>Awake</span></div>
+    <div class="stat opt"><b id="stAwake">0</b><span>Awake</span></div>
     <div class="stat"><b id="stRemoved">0%</b><span>Destroyed</span></div>
-    <div class="stat"><b id="stFx">0</b><span>FX / Shots</span></div>
+    <div class="stat opt"><b id="stFx">0</b><span>FX / Shots</span></div>
     <div class="stat"><b id="stFps">--</b><span>FPS</span></div>
   </div>
 </div>
@@ -279,6 +289,8 @@ em{font-style:normal;color:#6f7a87;font-size:9px;border:1px solid var(--line);bo
           <button class="btn" id="btnInvertY">Invert Y: OFF</button>
           <button class="btn on" id="btnShadows">Shadows: ON</button>
           <button class="btn on" id="btnBloom">HDR Bloom: ON</button>
+          <button class="btn on" id="btnReflections">Reflections: ON</button>
+          <button class="btn on" id="btnDynLights">Dynamic Lights: ON</button>
           <button class="btn on" id="btnGlbCars">HD GLB Cars: ON</button>
           <button class="btn on" id="btnAudio">Audio: ON</button>
           <button class="btn on" id="btnShowHint">Top Hint: ON</button>
@@ -297,7 +309,7 @@ em{font-style:normal;color:#6f7a87;font-size:9px;border:1px solid var(--line);bo
             <div><b>Space / C</b> Ascend / Descend (Jump in Walk)</div>
             <div><b>Shift</b> Boost / Sprint</div>
             <div><b>F / N / R / T</b> Fly, Night, Storm, Slow-Mo</div>
-            <div><b>M / V / U</b> Landmarks, X-Ray, Grapple Hook</div>
+            <div><b>L / M / V / U</b> Flashlight, Landmarks, X-Ray, Grapple</div>
           </div>
           <div class="ctrl-box">
             <h3>Sandbox & Vehicles</h3>

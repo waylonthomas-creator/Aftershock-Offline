@@ -610,9 +610,18 @@ export function compose(tool, prelude, resources) {
   let tAxis = select(select(vec3f(1., 0., 0.), vec3f(0., 0., 1.), axis == 0u), vec3f(1., 0., 0.), axis == 1u);
   let bAxis = normalize(cross(nGeo, tAxis));
   let bumpStr = select(0.32, 0.12, mat >= 64u) * texFade;
-  let n = normalize(nGeo + (tAxis * (rel.r * 2.0 - 1.0) + bAxis * (rel.g * 2.0 - 1.0)) * bumpStr);
+  var n = normalize(nGeo + (tAxis * (rel.r * 2.0 - 1.0) + bAxis * (rel.g * 2.0 - 1.0)) * bumpStr);
 
-  // Physically based lighting: directional sun + 2048x2048 PCF shadows + GGX specular + hemisphere sky
+  // Rain-wet reflective puddles on upward-facing streets & rooftops during Storm
+  if (dynLights.cfg.w > 0.01 && axis == 1u && nGeo.y > 0.82 && mat != 10u) {
+    let pNoise = cloudN(mp.xz * 0.11) * 0.65 + cloudN(mp.xz * 0.34) * 0.35;
+    let wetMask = smoothstep(0.36, 0.62, pNoise) * dynLights.cfg.w;
+    col *= 1.0 - wetMask * 0.24;
+    rough = mix(rough, 0.06, wetMask);
+    n = normalize(mix(n, nGeo, wetMask * 0.88));
+  }
+
+  // Physically based lighting: directional sun + 2048x2048 PCF shadows + GGX + cubemap + dynamic lights
   let viewDir = normalize(camera.at - o.at);
   let sunDir = normalize(cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0));
   let ndl = max(0.0, dot(n, sunDir));
@@ -633,10 +642,12 @@ export function compose(tool, prelude, resources) {
   let f0 = mix(vec3f(0.04), col, metal);
   let fresnel = f0 + (1.0 - f0) * pow(1.0 - ndv, 5.0);
   let directSpec = fresnel * specD * 0.35 * ndl * (0.15 + 0.85 * shadow) * sunCol;
-  let envRefl = skyWash(reflect(-viewDir, n)) * fresnel * (1.0 - rough * 0.82);
+  let envRefl = silverTrace(o.at, reflect(-viewDir, n), rough).rgb * fresnel * (1.0 - rough * 0.78);
+  let dyn = firelight(o.at, n);
+  let dynSpec = fresnel * dyn * (0.35 + (1.0 - rough) * 1.1);
 
-  let diffuse = col * (1.0 - metal * 0.85) * (mix(hemiDay, hemiNight, night) + bounce + sunCol * ndl * (0.16 + 0.84 * shadow));
-  let lit = diffuse + directSpec + envRefl + emit;
+  let diffuse = col * (1.0 - metal * 0.85) * (mix(hemiDay, hemiNight, night) + bounce + sunCol * ndl * (0.16 + 0.84 * shadow) + dyn);
+  let lit = diffuse + directSpec + envRefl + dynSpec + emit;
 
   let fog = 1.0 - exp(-dist * 0.0019);
   let skyCol = mix(vec3f(0.45, 0.62, 0.82), vec3f(0.04, 0.07, 0.13), night);

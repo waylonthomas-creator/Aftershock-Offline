@@ -245,11 +245,16 @@ struct CarUniform {
   pbr: vec4f,      // x=metallic, y=roughness, z=hasTex, w=nightfall
   emissive: vec4f, // rgb=emissive, w=braking
 }
+struct DynLight { posRadius: vec4f, colorInt: vec4f, dirCone: vec4f }
+struct DynLights { cfg: vec4f, lights: array<DynLight, 24> }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var<uniform> eyeMatrix: mat4x4f;
 @group(0) @binding(2) var<storage, read> cityFxSun: array<vec4f>;
 @group(0) @binding(3) var shadowMap: texture_depth_2d;
 @group(0) @binding(4) var shadowSamp: sampler_comparison;
+@group(0) @binding(5) var silverFace: texture_cube<f32>;
+@group(0) @binding(6) var envSamp: sampler;
+@group(0) @binding(7) var<uniform> dynLights: DynLights;
 
 @group(1) @binding(0) var<uniform> car: CarUniform;
 @group(1) @binding(1) var baseTex: texture_2d<f32>;
@@ -315,11 +320,34 @@ fn fs_car(i: Vout) -> @location(0) vec4f {
   let rough = clamp(car.pbr.y, 0.06, 0.95);
   let sh = carShadow(i.world, n);
 
-  // Environment reflection (crisp automotive clearcoat + metallic reflection)
+  // Environment reflection (live street cubemap + automotive clearcoat)
   let r = reflect(-v, n);
   let skyTop = mix(vec3f(0.14, 0.36, 0.78), vec3f(0.02, 0.04, 0.09), night);
   let skyHor = mix(vec3f(0.55, 0.72, 0.92), vec3f(0.08, 0.11, 0.18), night);
-  let envCol = mix(vec3f(0.12, 0.13, 0.15), mix(skyHor, skyTop, pow(max(0.0, r.y), 0.6)), smoothstep(-0.1, 0.15, r.y)) * (1.0 - storm * 0.45);
+  let skyFallback = mix(vec3f(0.12, 0.13, 0.15), mix(skyHor, skyTop, pow(max(0.0, r.y), 0.6)), smoothstep(-0.1, 0.15, r.y)) * (1.0 - storm * 0.45);
+  let cubeCol = textureSampleLevel(silverFace, envSamp, r, 0.0).rgb;
+  let hasCube = step(1e-5, dot(cubeCol, cubeCol)) * step(0.5, dynLights.cfg.y);
+  let envCol = mix(skyFallback, cubeCol, hasCube * (1.0 - rough * 0.75));
+
+  // Dynamic lights (explosions, nearby headlights, flashlight)
+  var dyn = vec3f(0.0);
+  if (dynLights.cfg.z > 0.5) {
+    let cnt = min(24u, u32(max(0.0, dynLights.cfg.x)));
+    for (var idx: u32 = 0u; idx < cnt; idx = idx + 1u) {
+      let L = dynLights.lights[idx];
+      let toL = L.posRadius.xyz - i.world;
+      let d = length(toL);
+      if (d >= L.posRadius.w) { continue; }
+      let ld = toL / max(d, 0.001);
+      let fall = clamp(1.0 - d / L.posRadius.w, 0.0, 1.0);
+      let att = (fall * fall) / (1.0 + 0.06 * d * d);
+      var spot = 1.0;
+      if (L.dirCone.w > -0.5) {
+        spot = smoothstep(L.dirCone.w, min(0.999, L.dirCone.w + 0.18), dot(-ld, normalize(L.dirCone.xyz)));
+      }
+      dyn += L.colorInt.rgb * L.colorInt.w * att * spot * max(0.15, dot(n, ld));
+    }
+  }
 
   let f0 = mix(vec3f(0.04), albedo, met);
   let fresnel = f0 + (1.0 - f0) * pow(1.0 - ndv, 5.0);
@@ -330,9 +358,9 @@ fn fs_car(i: Vout) -> @location(0) vec4f {
   let sunCol = vec3f(2.1, 1.92, 1.65) * (1.0 - night * 0.88) * (1.0 - storm * 0.65) * sh;
   let amb = mix(vec3f(0.28, 0.34, 0.44), vec3f(0.06, 0.08, 0.14), night) * (0.65 + 0.35 * n.y);
   let ao = 0.55 + 0.45 * smoothstep(0.0, 0.55, i.localPos.y);
-  let diff = albedo * (1.0 - met * 0.85) * (amb + sunCol * ndl) * ao;
+  let diff = albedo * (1.0 - met * 0.85) * (amb + sunCol * ndl + dyn) * ao;
   let refl = envCol * (fresnel * (1.15 - rough * 0.65) + 0.18 * (1.0 - rough)) * ao;
-  var col = diff + refl + sunCol * (fresnel * spec + vec3f(clearcoat));
+  var col = diff + refl + sunCol * (fresnel * spec + vec3f(clearcoat)) + fresnel * dyn * 0.6;
 
   // ACES filmic tone-map on lit body before adding HDR automotive lamps
   let a = col * (2.51 * col + 0.03);
@@ -363,6 +391,9 @@ export function createGlbCarRenderer(device, resources, format, depthFormat) {
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "read-only-storage" } },
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "depth", viewDimension: "2d" } },
       { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "comparison" } },
+      { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float", viewDimension: "cube" } },
+      { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
+      { binding: 7, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
     ],
   });
   const bgl1 = device.createBindGroupLayout({
@@ -382,6 +413,9 @@ export function createGlbCarRenderer(device, resources, format, depthFormat) {
       { binding: 2, resource: { buffer: resources.buffers.byName.get("cityFxSun") } },
       { binding: 3, resource: resources.views[12] },
       { binding: 4, resource: resources.samplers[28] },
+      { binding: 5, resource: resources.views[8] },
+      { binding: 6, resource: resources.samplers[27] },
+      { binding: 7, resource: { buffer: resources.buffers.dynLights } },
     ],
   });
   const pipeline = device.createRenderPipeline({

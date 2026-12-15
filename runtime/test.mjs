@@ -131,12 +131,17 @@ try {
     setItem: (k, v) => mem.set(k, String(v)),
   };
   const { DEFAULT_SETTINGS, loadSettings, saveSettings, loadZombiesRecords, recordZombiesProgress, clearZombiesRecords } = await import("./src/settings.mjs");
-  saveSettings({ ...DEFAULT_SETTINGS, fovDeg: 85, bloom: false });
+  saveSettings({ ...DEFAULT_SETTINGS, fovDeg: 85, bloom: false, reflections: false });
   const loaded = loadSettings();
-  if (loaded.fovDeg === 85 && loaded.bloom === false && loaded.shadows === true) {
-    ok("settings save/load roundtrip");
+  if (loaded.fovDeg === 85 && loaded.bloom === false && loaded.reflections === false && loaded.dynLights === true && loaded.shadows === true) {
+    ok("settings save/load roundtrip (incl. reflections & dynLights)");
   } else {
     err("settings roundtrip mismatch");
+  }
+  if (prelude.includes("dynLights") && prelude.includes("fn firelight") && prelude.includes("fn silverTrace")) {
+    ok("prelude.wgsl exposes dynLights, firelight, and silverTrace");
+  } else {
+    err("prelude.wgsl missing v4 lighting/reflection hooks");
   }
   clearZombiesRecords();
   const res1 = recordZombiesProgress(2, { wave: 7, kills: 42, points: 3250, finished: true });

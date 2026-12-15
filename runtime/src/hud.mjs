@@ -207,6 +207,19 @@ export function createHudController() {
       updateSetting({ bloom: !settings.bloom });
       showToast(settings.bloom ? "HDR Bloom ON" : "HDR Bloom OFF");
     });
+    el("btnReflections")?.addEventListener("click", () => {
+      updateSetting({ reflections: !settings.reflections });
+      showToast(settings.reflections ? "Cubemap Reflections ON" : "Cubemap Reflections OFF");
+    });
+    el("btnDynLights")?.addEventListener("click", () => {
+      updateSetting({ dynLights: !settings.dynLights });
+      showToast(settings.dynLights ? "Dynamic Lighting ON" : "Dynamic Lighting OFF");
+    });
+    el("btnFlashlight")?.addEventListener("click", () => {
+      camState.flashlight = !camState.flashlight;
+      el("btnFlashlight")?.classList.toggle("on", camState.flashlight);
+      showToast(camState.flashlight ? "Flashlight ON" : "Flashlight OFF");
+    });
     el("btnGlbCars")?.addEventListener("click", () => {
       updateSetting({ glbCars: !settings.glbCars });
       showToast(settings.glbCars ? "HD GLB Cars ON (drop any .glb onto canvas!)" : "HD GLB Cars OFF (voxel cars)");
@@ -426,6 +439,7 @@ export function createHudController() {
       } else if (e.code === "KeyF") el("btnMode").click();
       else if (e.code === "KeyN") el("btnNight").click();
       else if (e.code === "KeyR") el("btnStorm").click();
+      else if (e.code === "KeyL") el("btnFlashlight")?.click();
       else if (e.code === "KeyT") el("btnSlow").click();
       else if (e.code === "KeyM") el("btnView").click();
       else if (e.code === "KeyV") el("btnLoads").click();

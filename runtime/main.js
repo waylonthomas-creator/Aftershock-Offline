@@ -8,7 +8,9 @@ import { Host, installGlobal } from "./gpu.mjs";
 import { Scheduler } from "./scheduler.mjs";
 import { compose } from "./render.mjs";
 import {
-  buildBindGroups, uploadCamera, uploadHiddenBodies, createPipeline, createShadowPipeline,
+  buildBindGroups, uploadCamera, uploadHiddenBodies, uploadDynLights,
+  createCubeEnvPipelines, uploadCubeFaceCamera,
+  createPipeline, createShadowPipeline,
   createWaterPipeline, createGravelPipeline, createSkyPipeline, createPortalPipeline,
   createSceneTarget, createPostPipeline, rebuildPostBindGroup, uploadPostParams,
   uploadPortalCamera, buildMeshBuffers, renderFrame,
@@ -260,7 +262,9 @@ async function boot() {
     const fixedShadowPipe = fixedEntry ? createShadowPipeline(device, { name: "fixed", pipeline: fixedEntry.mod.pipeline }, fixedEntry.sm, fixedEntry.source, res) : null;
     const movingShadowPipe = movingEntry ? createShadowPipeline(device, { name: "moving", pipeline: movingEntry.mod.pipeline }, movingEntry.sm, movingEntry.source, res) : null;
     const portalFixedPipe = fixedEntry ? createPortalPipeline(device, { name: "fixed", pipeline: fixedEntry.mod.pipeline, vertexAttrs: fixedEntry.vertexAttrs }, fixedEntry.sm, fixedEntry.source, res, depthFormat) : null;
-    say("sky + shadow + portal + water pipelines ready (2048x2048 PCF)");
+    const cubeEnv = createCubeEnvPipelines(device, res);
+    let cubeFaceIdx = 0;
+    say("sky + shadow + portal + water + 256x256 cubemap pipelines ready");
 
     const stageThing = spawnedByKey.get("stage") || { stage: { count: 0, errors: 0 }, slab: { start: 0, draw: 0, facets: 0 } };
     const burstsThing = spawnedByKey.get("bursts") || { bursts: { count: 0 }, at: wrapAt([1, 0, 0, 0]) };
@@ -336,6 +340,65 @@ async function boot() {
       cam.tideAge = s.game === 4 ? (s.status?.tide?.age ?? -1) : -1;
       const sunCenter = [cam.at[0] + cam.forward[0] * 55, 0, cam.at[2] + cam.forward[2] * 55];
       uploadCamera(device, res.buffers, cam, { right: cam.right, up: cam.up, forward: cam.forward, aperture: 0.02 }, { sunDir, center: sunCenter, radius: 165 });
+
+      // Smooth rain puddle wetness ramp + collect up to 24 live dynamic lights
+      const wetTarget = camState.storm ? 1.0 : 0.0;
+      const wetRate = camState.storm ? 0.45 : 0.25;
+      camState.rainWetness += (wetTarget - camState.rainWetness) * Math.min(1, rawDt * wetRate * 2.0);
+      const activeLights = [];
+      if (camState.flashlight) {
+        activeLights.push({ pos: cam.at, radius: 44, color: [1.0, 0.96, 0.88], intensity: 3.6, dir: cam.forward, coneCos: 0.86 });
+      }
+      if (s.zombies && s.outbreak) {
+        const pl = s.outbreak.players?.find(q => q.id === s.outbreak.localId);
+        if (pl && pl.shotAt != null && (s.outbreak.time - pl.shotAt) >= 0 && (s.outbreak.time - pl.shotAt) < 0.09) {
+          activeLights.push({ pos: [cam.at[0] + cam.forward[0] * 0.8, cam.at[1] - 0.1, cam.at[2] + cam.forward[2] * 0.8], radius: 18, color: [1.0, 0.72, 0.34], intensity: 4.5 });
+        }
+      }
+      const fl = mod("bursts")?.buffers?.flashes;
+      if (fl) {
+        for (let j = 0; j < 26 && activeLights.length < 18; j++) {
+          const o = j * 4;
+          const rad = fl[o + 3], pwr = fl[o + 4];
+          if (rad > 0.5 && pwr > 0.05) {
+            activeLights.push({ pos: [fl[o], fl[o + 1], fl[o + 2]], radius: Math.min(36, rad * 3.2), color: [1.0, 0.55, 0.16], intensity: Math.min(6.0, pwr * 1.4) });
+          }
+        }
+      }
+      if ((camState.nightBlend > 0.2 || camState.stormBlend > 0.4) && s.status?.road?.vehicles?.length) {
+        const brakesMask = s.status.road.brakes || 0;
+        const vehs = s.status.road.vehicles;
+        for (let i = 0; i < vehs.length && activeLights.length < 23; i++) {
+          const v = vehs[i];
+          const hl = Math.hypot(v.dx || 0, v.dz || 0) || 1;
+          const fx = (v.dx || 0) / hl, fz = (v.dz || 1) / hl;
+          activeLights.push({ pos: [v.x + fx * 2.1, (v.y || 0.7) + 0.15, v.z + fz * 2.1], radius: 26, color: [1.0, 0.94, 0.82], intensity: 2.8, dir: [fx, -0.14, fz], coneCos: 0.72 });
+          if (activeLights.length < 24 && (brakesMask & (1 << i))) {
+            activeLights.push({ pos: [v.x - fx * 2.1, (v.y || 0.7) + 0.15, v.z - fz * 2.1], radius: 9, color: [1.0, 0.12, 0.08], intensity: 1.9 });
+          }
+        }
+      }
+      uploadDynLights(device, res.buffers, {
+        lights: activeLights,
+        reflectionsOn: camState.reflections,
+        dynLightsOn: camState.dynLights,
+        wetness: camState.rainWetness,
+      });
+
+      // Amortized 1-face/frame 256x256 cubemap update for live reflections
+      let cubePass = null;
+      if (camState.reflections && cubeEnv && c.liveSolidRows > 0 && res.silverFaceViews) {
+        cubeFaceIdx = (cubeFaceIdx + 1) % 6;
+        uploadCubeFaceCamera(device, res.buffers, [cam.at[0], Math.max(2.5, cam.at[1]), cam.at[2]], cubeFaceIdx, cam);
+        cubePass = {
+          colorView: res.silverFaceViews[cubeFaceIdx],
+          depthView: res.silverDepthView,
+          drawCalls: [
+            { pipeline: cubeEnv.skyPipe, bindGroups: [cubeEnv.bg], vertexCount: 4, instanceCount: 1 },
+            { pipeline: cubeEnv.cityPipe, bindGroups: [cubeEnv.bg], vertexCount: 4, instanceCount: c.liveSolidRows * 3 },
+          ],
+        };
+      }
 
       const shadowDrawCalls = [];
       if (camState.shadows) {
@@ -430,7 +493,7 @@ async function boot() {
         height: canvas.height,
       });
       renderFrame({
-        device, context: ctx, depthView,
+        device, context: ctx, depthView, cubePass,
         shadowDepthView: camState.shadows ? res.shadowDepthView : null, shadowDrawCalls,
         portalColorView: portalDrawCalls.length ? res.portalColorView : null,
         portalDepthView: portalDrawCalls.length ? res.portalDepthView : null,

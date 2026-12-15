@@ -127,4 +127,5 @@ Available on **Meridian**, **Capsize**, and **Sweet Hollow** (via the `Sandbox /
 - **Versions:**
   - **`v1.0.0`** (tag `v1.0.0`, branch `v1`): Initial working offline WebGPU build.
   - **`v2.0.0`** (tag `v2.0.0`): Modular `runtime/src/` architecture, `test.mjs`, voxel-car suppression under GLB cars, GLB shadows & headlights, HDR bloom post-processing, `512x512` mipmapped PBR, Meridian skyline lighting, and complete Zombies UX.
-  - **`v3.0.0`** (tag `v3.0.0`, branch `main`): Single-row HUD + `Actions ▾` dropdown, `ESC` Pause/Settings/Controls/Records modal (`runtime/src/settings.mjs`), live heading-up circular **Zombies Radar**, safe `#worldSigns` clamping, and per-map Zombies High-Score Leaderboard.
+  - **`v3.0.0`** (tag `v3.0.0`): Single-row HUD + `Actions ▾` dropdown, `ESC` Pause/Settings/Controls/Records modal (`runtime/src/settings.mjs`), live heading-up circular **Zombies Radar**, safe `#worldSigns` clamping, and per-map Zombies High-Score Leaderboard.
+  - **`v4.0.0`** (tag `v4.0.0`, branch `main`): Amortized 1-face/frame `256×256×6` `rgba16float` cubemap reflection pass (`silverFace`), unified 24-light `dynLights` uniform (Flashlight `[L]`, muzzle flashes, `bursts.js` explosions, car headlights & taillights), Storm rain-wet reflective puddles, upgraded ocean water (`createWaterPipeline`), and responsive HUD polish.
