@@ -819,7 +819,7 @@ fn highriseFrom(q: vec3f, axis: u32, m: u32, n: vec3f, bay: vec4f, light: vec3f,
   let refl = skyWash(reflect(-viewDir, n));
   let fres = 0.12 + 0.72 * pow(1.0 - ndv, 3.2);
   let glassTint = mix(vec3f(0.14, 0.24, 0.34), vec3f(0.20, 0.30, 0.36), h1);
-  let sunSpec = pow(max(0.0, dot(reflect(-viewDir, n), normalize(cityFxSun.xyz))), 48.0) * sunlightPower() * (1.0 - dark) * 0.85;
+  let sunSpec = pow(max(0.0, dot(reflect(-viewDir, n), normalize(cityFxSun[0].xyz))), 48.0) * sunlightPower() * (1.0 - dark) * 0.85;
   var col = mix(glassTint * (light * 0.85 + vec3f(0.16, 0.20, 0.26)), refl, fres * 0.78) + vec3f(1.0, 0.94, 0.84) * sunSpec;
   // Nighttime lit office bays (clustered warm/cool bands)
   let bandLit = step(0.42, cityFxHash(vec2f(floor(bayIdx * 0.25), floorIdx + f32(m) * 7.0)));

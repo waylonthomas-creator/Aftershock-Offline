@@ -234,15 +234,16 @@ async function boot() {
     const vectorMesh = buildHeldMesh("vector");
     const winchMesh = buildHeldMesh("winch");
 
+    const srcUrl = new URL(SRC, window.location.href).href;
     const sceneryCtrl = createSceneryController({
       device, res, sceneFormat, depthFormat, prelude, resourcesSet,
-      shaders, modules, entitiesByComp, mapModuleBuffers: gpuWriter.mapModuleBuffers, say, srcBase: SRC,
+      shaders, modules, entitiesByComp, mapModuleBuffers: gpuWriter.mapModuleBuffers, say, srcBase: srcUrl,
     });
     sceneryCtrl.loadSceneryForMap(initialMapId);
 
     const zombiesCtrl = createZombiesController({
       device, res, sceneFormat, depthFormat, prelude, resourcesSet,
-      outbreakEnterMod, mapModuleBuffers: gpuWriter.mapModuleBuffers, entitiesByComp, say, srcBase: SRC, s, camCtrl, el, nextSeed,
+      outbreakEnterMod, mapModuleBuffers: gpuWriter.mapModuleBuffers, entitiesByComp, say, srcBase: srcUrl, s, camCtrl, el, nextSeed,
     });
     if (initialZombies) zombiesCtrl.ensureZombiesPipeline();
 
