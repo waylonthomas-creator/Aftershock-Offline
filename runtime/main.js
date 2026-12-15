@@ -242,7 +242,7 @@ async function boot() {
 
     const zombiesCtrl = createZombiesController({
       device, res, sceneFormat, depthFormat, prelude, resourcesSet,
-      outbreakEnterMod, mapModuleBuffers: gpuWriter.mapModuleBuffers, say, srcBase: SRC, s, camCtrl, el, nextSeed,
+      outbreakEnterMod, mapModuleBuffers: gpuWriter.mapModuleBuffers, entitiesByComp, say, srcBase: SRC, s, camCtrl, el, nextSeed,
     });
     if (initialZombies) zombiesCtrl.ensureZombiesPipeline();
 

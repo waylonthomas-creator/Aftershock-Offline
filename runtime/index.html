@@ -78,15 +78,65 @@ td.e{color:var(--bad);font-size:10px;word-break:break-all}
 em{font-style:normal;color:#6f7a87;font-size:9px;border:1px solid var(--line);border-radius:3px;padding:0 3px;margin-right:2px}
 #log{white-space:pre-wrap;color:#9fb0c4;font-size:10px;max-height:220px;overflow:auto;background:#07090c;border:1px solid var(--line);border-radius:6px;padding:8px;margin:0}
 .wrap{max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:6px}
+
+/* Zombies 3D Signs, Interactive [E] Prompt, Hitmarker & Overrun Modal */
+#worldSigns{position:fixed;inset:0;pointer-events:none;z-index:15;overflow:hidden}
+.wsign{position:absolute;transform:translate(-50%,-50%);white-space:nowrap;font-weight:800;letter-spacing:.05em;padding:3px 8px;border-radius:4px;background:rgba(7,14,22,.86);border-bottom:2px solid #76f4ff;color:#eef6ff;text-shadow:0 1px 2px #000;box-shadow:0 2px 8px rgba(0,0,0,.45)}
+#hitmarker{position:fixed;top:50%;left:50%;width:26px;height:26px;transform:translate(-50%,-50%) scale(.85);pointer-events:none;z-index:22;opacity:0;transition:opacity .06s,transform .08s}
+#hitmarker.hit{opacity:1;transform:translate(-50%,-50%) scale(1);color:#fff}
+#hitmarker.kill{opacity:1;transform:translate(-50%,-50%) scale(1.28);color:#ff4f5e}
+#zombiePrompt{position:fixed;bottom:146px;left:50%;transform:translateX(-50%);z-index:21;display:none;flex-direction:column;align-items:center;gap:4px;padding:8px 16px;border-radius:9px;background:rgba(9,14,21,.9);border:1px solid rgba(110,255,196,.45);backdrop-filter:blur(8px);pointer-events:none;min-width:200px}
+#zombiePrompt.open{display:flex}
+#zombiePrompt.locked{border-color:rgba(255,184,108,.45)}
+#zombiePrompt .zp-title{font-size:13px;font-weight:700;color:#6effc4;letter-spacing:.04em}
+#zombiePrompt.locked .zp-title{color:#ffb86c}
+#zombiePrompt .zp-note{font-size:11px;color:#b2c0d0}
+#zombiePrompt .zp-bar{width:100%;height:4px;border-radius:2px;background:rgba(255,255,255,.12);overflow:hidden;display:none}
+#zombiePrompt .zp-fill{height:100%;width:0%;background:#6effc4}
+#zombieOverrun{position:fixed;inset:0;z-index:40;display:none;align-items:center;justify-content:center;background:rgba(12,6,8,.76);backdrop-filter:blur(8px)}
+#zombieOverrun.open{display:flex}
+.overrun-card{background:rgba(16,18,24,.96);border:1px solid rgba(255,95,95,.45);border-radius:14px;padding:26px 32px;text-align:center;min-width:300px;box-shadow:0 18px 48px rgba(0,0,0,.6)}
+.overrun-card h2{font-size:22px;color:#ff6b78;letter-spacing:.1em;margin:0 0 6px}
+.overrun-card p{font-size:12px;color:#9aa8b8;margin:0 0 18px}
+.overrun-stats{display:flex;justify-content:center;gap:18px;margin-bottom:20px}
+.overrun-stats div{display:flex;flex-direction:column;gap:2px;padding:8px 14px;background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:8px}
+.overrun-stats b{font-size:18px;color:#eef2f7}
+.overrun-stats span{font-size:10px;color:var(--dim);text-transform:uppercase}
+.overrun-actions{display:flex;gap:10px;justify-content:center}
 </style>
 <script>window.__probe=[];window.addEventListener("error",e=>window.__probe.push("win:"+e.message));window.addEventListener("unhandledrejection",e=>window.__probe.push("rej:"+(e.reason&&e.reason.message||e.reason)));</script>
 </head>
 <body>
 <canvas id="gl"></canvas>
+<div id="worldSigns"></div>
 
 <div id="crosshair">
   <div class="reticle"></div>
   <div id="aimDist">-- m</div>
+</div>
+<svg id="hitmarker" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+  <line x1="4" y1="4" x2="9" y2="9"/><line x1="20" y1="4" x2="15" y2="9"/>
+  <line x1="4" y1="20" x2="9" y2="15"/><line x1="20" y1="20" x2="15" y2="15"/>
+</svg>
+<div id="zombiePrompt">
+  <div class="zp-title" id="zpTitle">[E] Action</div>
+  <div class="zp-note" id="zpNote"></div>
+  <div class="zp-bar" id="zpBar"><div class="zp-fill" id="zpFill"></div></div>
+</div>
+<div id="zombieOverrun">
+  <div class="overrun-card">
+    <h2>OUTBREAK OVERRUN</h2>
+    <p>The horde overwhelmed the street.</p>
+    <div class="overrun-stats">
+      <div><b id="zoWave">1</b><span>Wave</span></div>
+      <div><b id="zoKills">0</b><span>Kills</span></div>
+      <div><b id="zoPts">0</b><span>Points</span></div>
+    </div>
+    <div class="overrun-actions">
+      <button class="btn on" id="btnOverrunRetry">Play Again [X]</button>
+      <button class="btn" id="btnOverrunSandbox">Return to Sandbox</button>
+    </div>
+  </div>
 </div>
 
 <div class="hud-top">

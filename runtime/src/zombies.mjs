@@ -1,28 +1,37 @@
 /**
  * zombies.mjs — Outbreak / Zombies Survival Mode bridge:
- * 3D skeletal zombie actors, first-person firearms, bullet tracers,
- * canine hounds, world-space station signs, [E] prompts, hitmarkers, & Game Over UI.
+ * 3D skeletal zombie actors, 3D canine hounds, first-person firearms, bullet tracers,
+ * world-space station signs, [E] prompts, hitmarkers, GPU hurt wash & Game Over UI.
  */
 import { compose } from "../render.mjs";
-import { createPipeline, buildMeshBuffers } from "../draw.mjs";
+import { createPipeline, buildMeshBuffers, computeViewProjection } from "../draw.mjs";
 import { wrapAt, wrapVec3 } from "./store.mjs";
 
 export function createZombiesController({
   device, res, sceneFormat, depthFormat, prelude, resourcesSet,
-  outbreakEnterMod, mapModuleBuffers, say, srcBase, s, camCtrl, el, nextSeed,
+  outbreakEnterMod, mapModuleBuffers, entitiesByComp, say, srcBase, s, camCtrl, el, nextSeed,
 }) {
-  const { camState } = camCtrl;
+  const { camState, buildCamera } = camCtrl;
   let zombieActorsMod = null, zombieActorsPipe = null, zombieLoading = false;
+  let zombieCanineMod = null, zombieCaninePipe = null;
   let zombieViewPipe = null, zombieViewMesh = null;
   let zombieTrailsMod = null, zombieTrailsPipe = null;
   let zombieArsenalMod = null;
+  let wallMod = null, powerMod = null, suppliesMod = null;
+  let hurtIntensity = 0;
 
   async function ensureZombiesPipeline() {
     if (zombieActorsPipe || zombieLoading) return;
     zombieLoading = true;
     try {
       outbreakEnterMod?.enterZombies?.();
-      zombieArsenalMod = await import(srcBase + "outbreak/combat/arsenal.js").catch(() => null);
+      [zombieArsenalMod, wallMod, powerMod, suppliesMod] = await Promise.all([
+        import(srcBase + "outbreak/combat/arsenal.js").catch(() => null),
+        import(srcBase + "outbreak/wall.js").catch(() => null),
+        import(srcBase + "outbreak/power.js").catch(() => null),
+        import(srcBase + "outbreak/supplies.js").catch(() => null),
+      ]);
+
       const mod = await import(srcBase + "outbreak/actors.js");
       const c = compose({ name: "outbreak_actors", shader: mod.shader, attributes: mod.attributes }, prelude, resourcesSet);
       if (c) {
@@ -38,6 +47,23 @@ export function createZombiesController({
           say(`zombies 3D actors ready (${mod.vertexCount} verts, 36 slots)`);
         }
       }
+
+      // Compile 3D skeletal zombie hounds (outbreak/visual/canine.js)
+      try {
+        const kmod = await import(srcBase + "outbreak/visual/canine.js");
+        const kc = compose({ name: "outbreak_canine", shader: kmod.shader, attributes: kmod.attributes }, prelude, resourcesSet);
+        if (kc) {
+          const ksm = device.createShaderModule({ code: kc.source, label: "outbreak.canine" });
+          const kinfo = await ksm.getCompilationInfo();
+          if (!kinfo.messages.some(m => m.type === "error")) {
+            zombieCaninePipe = createPipeline(device, { name: "outbreak_canine", pipeline: kmod.pipeline, vertexAttrs: kc.vertexAttrs }, ksm, kc.source, res, sceneFormat, depthFormat);
+            mapModuleBuffers(kmod, false);
+            zombieCanineMod = kmod;
+            say(`zombies 3D canine hounds ready (${kmod.vertexCount} verts)`);
+          }
+        }
+      } catch (ke) { say("zombies canine err: " + ke.message); }
+
       try {
         const vmod = await import(srcBase + "outbreak/combat/view.js");
         const vc = compose({ name: "outbreak_view", shader: vmod.shader, attributes: vmod.attributes }, prelude, resourcesSet);
@@ -52,6 +78,7 @@ export function createZombiesController({
           }
         }
       } catch (ve) { say("zombies view err: " + ve.message); }
+
       try {
         const tmod = await import(srcBase + "outbreak/combat/trails.js");
         const tc = compose({ name: "outbreak_trails", shader: tmod.shader, attributes: tmod.attributes }, prelude, resourcesSet);
@@ -70,6 +97,145 @@ export function createZombiesController({
       say("zombies pipeline err: " + e.message);
     }
     zombieLoading = false;
+  }
+
+  // Wire Overrun modal buttons
+  el("btnOverrunRetry")?.addEventListener("click", () => {
+    el("zombieOverrun")?.classList.remove("open");
+    window.__switchMap?.(s.game || 2, true);
+  });
+  el("btnOverrunSandbox")?.addEventListener("click", () => {
+    el("zombieOverrun")?.classList.remove("open");
+    camState.zombies = false;
+    el("btnZombies").textContent = "Sandbox";
+    el("btnZombies").classList.remove("on");
+    window.__switchMap?.(s.game || 2, false);
+  });
+
+  // Pooled 3D floating world signs projection
+  const signPool = [];
+  function updateWorldSigns(active) {
+    const container = el("worldSigns");
+    if (!container) return;
+    if (!active || !entitiesByComp) {
+      for (const node of signPool) node.style.display = "none";
+      return;
+    }
+    const texts = entitiesByComp.get("text");
+    if (!texts || !texts.size) {
+      for (const node of signPool) node.style.display = "none";
+      return;
+    }
+    const cam = buildCamera();
+    const M = computeViewProjection(cam);
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    let used = 0;
+
+    for (const t of texts) {
+      if (!t?.text || !t.at || (t.style && t.style.includes("display:none"))) continue;
+      const wx = t.at.x ?? t.at[1] ?? 0;
+      const wy = t.at.y ?? t.at[2] ?? 0;
+      const wz = t.at.z ?? t.at[3] ?? 0;
+      if (!Number.isFinite(wx + wy + wz)) continue;
+      const cw = M[3] * wx + M[7] * wy + M[11] * wz + M[15];
+      if (cw <= 0.15) continue;
+      const nx = (M[0] * wx + M[4] * wy + M[8]  * wz + M[12]) / cw;
+      const ny = (M[1] * wx + M[5] * wy + M[9]  * wz + M[13]) / cw;
+      if (nx < -1.08 || nx > 1.08 || ny < -1.08 || ny > 1.08) continue;
+
+      let node = signPool[used];
+      if (!node) {
+        node = document.createElement("div");
+        node.className = "wsign";
+        container.appendChild(node);
+        signPool.push(node);
+      }
+      used++;
+      const dist = Math.hypot(wx - cam.at[0], wy - cam.at[1], wz - cam.at[2]);
+      const scale = Math.max(0.68, Math.min(1.15, 11 / Math.max(4, dist)));
+      node.style.display = "";
+      node.style.left = `${((nx * 0.5 + 0.5) * W).toFixed(1)}px`;
+      node.style.top = `${((0.5 - ny * 0.5) * H).toFixed(1)}px`;
+      node.style.fontSize = `${Math.round(12 * scale)}px`;
+      node.style.opacity = String(Math.max(0.25, Math.min(1, (26 - dist) / 8)));
+      node.textContent = String(t.text);
+    }
+    for (let i = used; i < signPool.length; i++) signPool[i].style.display = "none";
+  }
+
+  function updatePrompt(w, pl) {
+    const box = el("zombiePrompt");
+    if (!box) return;
+    const nav = s.outbreakNav;
+    if (!w || !pl || !(pl.hp > 0) || !nav || w.phase === "lost") {
+      box.classList.remove("open");
+      return;
+    }
+    const pts = Math.floor(pl.points || 0);
+    let title = "", note = "", affordable = true, progress = 0;
+
+    // 1. Wall-buy weapons
+    const rack = wallMod?.wallNear?.(nav, pl);
+    if (rack && zombieArsenalMod?.wallOffer && pl.gear) {
+      const offer = zombieArsenalMod.wallOffer(pl.gear, rack.kind);
+      affordable = !offer.blocked && pts >= offer.price;
+      title = `[E] ${offer.refill && !offer.blocked ? "Refill " : "Buy "}${offer.name}`;
+      note = offer.blocked || `${offer.price.toLocaleString()} PTS${affordable ? "" : ` · Need ${(offer.price - pts).toLocaleString()} more`}`;
+    }
+
+    // 2. Power switch
+    if (!title) {
+      const breaker = powerMod?.powerNear?.(nav, w, pl);
+      if (breaker && !w.powerOn) {
+        title = "[E] Restore Power · FREE";
+        note = "Unlocks Amber Coil & Powered Stations";
+        affordable = true;
+      }
+    }
+
+    // 3. Supply crate
+    if (!title) {
+      const sup = suppliesMod?.supplyNear?.(nav, pl);
+      if (sup && !suppliesMod?.supplyWait?.(w, pl)) {
+        const price = suppliesMod?.magPrice ?? 250;
+        affordable = pts >= price;
+        title = `[E] Refill Magazine · ${price} PTS`;
+        note = affordable ? "Ammo Crate" : `Need ${price - pts} more PTS`;
+      }
+    }
+
+    // 4. Generic station proximity (Gale Post / Vesper / Armor)
+    if (!title && Array.isArray(w.stations)) {
+      let best = null, bestD = 2.6;
+      for (const st of w.stations) {
+        const d = Math.hypot((st.x ?? 0) - pl.x, (st.y ?? 0) - pl.y, (st.z ?? 0) - pl.z);
+        if (d < bestD) { bestD = d; best = st; }
+      }
+      if (best) {
+        const kind = String(best.kind || "station").toUpperCase();
+        const price = best.price ?? (kind === "GALE" ? 950 : kind === "VESPER" ? 2000 : 500);
+        affordable = pts >= price;
+        title = `[E] ${kind === "GALE" ? "Gale Post Draw" : kind === "VESPER" ? "Vesper Upgrade" : kind}`;
+        note = `${price.toLocaleString()} PTS${affordable ? "" : ` · Need ${(price - pts).toLocaleString()} more`}`;
+      }
+    }
+
+    if (!title) {
+      box.classList.remove("open");
+      return;
+    }
+    el("zpTitle").textContent = title;
+    el("zpNote").textContent = note;
+    box.classList.toggle("locked", !affordable);
+    const bar = el("zpBar");
+    if (progress > 0) {
+      bar.style.display = "block";
+      el("zpFill").style.width = `${Math.min(100, Math.round(progress * 100))}%`;
+    } else {
+      bar.style.display = "none";
+    }
+    box.classList.add("open");
   }
 
   const zPrevHeld = new Set();
@@ -146,12 +312,13 @@ export function createZombiesController({
           camState.at[1] = lensThing.at.y;
           camState.at[2] = lensThing.at.z;
         }
+        const w = s.outbreak;
+        const pl = w?.players?.find(q => q.id === w.localId);
+
         if (zHudEl) {
           zHudEl.classList.add("open");
           el("weaponBar").style.display = "none";
           el("variantBar").style.display = "none";
-          const w = s.outbreak;
-          const pl = w?.players?.find(q => q.id === w.localId);
           el("zWave").textContent = `Wave ${w?.wave || 1}`;
           el("zHp").textContent = pl ? String(Math.max(0, Math.ceil(pl.hp || 0))) : "100";
           el("zPts").textContent = pl ? String(Math.floor(pl.points || 0)) : "500";
@@ -168,13 +335,50 @@ export function createZombiesController({
             ? "Outbreak Overrun — Press Reset [X] to play again."
             : "Outbreak Survival — WASD Move · LMB Shoot · RMB Aim · R Reload · Q Swap · E Buy/Use · V Knife · G Grenade · 5 Stasis";
         }
+
+        // Hitmarkers, killmarkers, GPU hurt wash, 3D station signs, [E] prompts & Overrun modal
+        const hm = el("hitmarker");
+        if (hm && pl && w) {
+          const isKill = pl.killAt != null && (w.time - pl.killAt) >= 0 && (w.time - pl.killAt) < 0.24;
+          const isHit = pl.hitAt != null && (w.time - pl.hitAt) >= 0 && (w.time - pl.hitAt) < 0.14;
+          hm.classList.toggle("kill", isKill);
+          hm.classList.toggle("hit", !isKill && isHit);
+        }
+        if (pl && w) {
+          const recentHurt = pl.hurtAt != null ? Math.exp(-Math.max(0, w.time - pl.hurtAt) * 3.5) * 0.85 : 0;
+          const hpFrac = (pl.hp ?? 100) / Math.max(1, pl.maxHp ?? 100);
+          const lowHp = hpFrac < 0.35 ? (0.35 - hpFrac) * 1.4 : 0;
+          hurtIntensity = Math.max(0, Math.min(1, recentHurt + lowHp));
+        } else {
+          hurtIntensity = 0;
+        }
+        updateWorldSigns(true);
+        updatePrompt(w, pl);
+        const overrunEl = el("zombieOverrun");
+        if (overrunEl) {
+          if (w?.phase === "lost") {
+            el("zoWave").textContent = String(w.wave || 1);
+            el("zoKills").textContent = String(pl?.kills || 0);
+            el("zoPts").textContent = String(Math.floor(pl?.points || 0));
+            overrunEl.classList.add("open");
+          } else {
+            overrunEl.classList.remove("open");
+          }
+        }
       }
-    } else if (zHudEl && zHudEl.classList.contains("open")) {
-      zHudEl.classList.remove("open");
-      el("weaponBar").style.display = "";
-      el("variantBar").style.display = "";
-      renderVariantBar();
-      outbreakEnterMod?.zombies?.()?.leaveSurvival?.(s);
+    } else {
+      hurtIntensity = 0;
+      el("hitmarker")?.classList.remove("hit", "kill");
+      el("zombiePrompt")?.classList.remove("open");
+      el("zombieOverrun")?.classList.remove("open");
+      updateWorldSigns(false);
+      if (zHudEl && zHudEl.classList.contains("open")) {
+        zHudEl.classList.remove("open");
+        el("weaponBar").style.display = "";
+        el("variantBar").style.display = "";
+        renderVariantBar();
+        outbreakEnterMod?.zombies?.()?.leaveSurvival?.(s);
+      }
     }
   }
 
@@ -185,6 +389,15 @@ export function createZombiesController({
         pipeline: zombieActorsPipe.pipeline,
         bindGroups: zombieActorsPipe.bindGroups,
         vertexCount: zombieActorsMod.vertexCount || 7588,
+        instanceCount: 36,
+      });
+    }
+    const hasHounds = s.outbreak?.enemies?.some(e => e.kind === 5) || (entitiesByComp?.get("outbreak/visual/canine")?.size > 0);
+    if (zombieCaninePipe && zombieCanineMod && hasHounds) {
+      drawCalls.push({
+        pipeline: zombieCaninePipe.pipeline,
+        bindGroups: zombieCaninePipe.bindGroups,
+        vertexCount: zombieCanineMod.vertexCount || 256,
         instanceCount: 36,
       });
     }
@@ -211,6 +424,6 @@ export function createZombiesController({
     ensureZombiesPipeline,
     stepZombies,
     emitZombiesDrawCalls,
-    getHurtIntensity() { return 0; },
+    getHurtIntensity: () => hurtIntensity,
   };
 }
