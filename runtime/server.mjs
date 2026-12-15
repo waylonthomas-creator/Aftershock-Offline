@@ -1,0 +1,33 @@
+/**
+ * server.mjs — serves the whole tree so the browser harness can fetch and
+ * import real modules. The file:// preview cannot: it runs neither a module
+ * from a relative src nor a fetch of a sibling file.
+ */
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const MT = {
+  ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript",
+  ".wgsl": "text/plain", ".yml": "text/plain", ".yaml": "text/plain",
+  ".json": "application/json", ".css": "text/css", ".jpg": "image/jpeg",
+  ".png": "image/png", ".wasm": "application/wasm", ".sql": "text/plain",
+  ".md": "text/plain", ".txt": "text/plain",
+};
+
+const PORT = Number(process.env.PORT) || 8735;
+http.createServer((q, s) => {
+  let f = path.normalize(path.join(root, decodeURIComponent(q.url.split("?")[0])));
+  if (!f.startsWith(root)) { s.writeHead(403); return s.end("403"); }
+  let st = fs.statSync(f, { throwIfNoEntry: false });
+  if (st && st.isDirectory()) { f = path.join(f, "index.html"); st = fs.statSync(f, { throwIfNoEntry: false }); }
+  if (!st) { s.writeHead(404, { "content-type": "text/plain" }); return s.end("404 " + f); }
+  s.writeHead(200, {
+    "content-type": MT[path.extname(f)] || "application/octet-stream",
+    "cache-control": "no-store",
+    "access-control-allow-origin": "*",
+  });
+  fs.createReadStream(f).pipe(s);
+}).listen(PORT, "127.0.0.1", () => console.log("serving " + root + "\n  -> http://127.0.0.1:" + PORT + "/runtime/index.html"));

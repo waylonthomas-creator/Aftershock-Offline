@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Aftershock · Offline WebGPU</title>
+<style>
+:root{--bg:#0b0d10;--panel:rgba(12,16,22,.82);--fg:#e6edf5;--dim:#8e9aa8;--line:rgba(255,255,255,.11);--acc:#ffbf58;--ok:#7fd1a6;--bad:#e0836a}
+*{box-sizing:border-box;user-select:none}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#090c11;color:var(--fg);font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+#gl{position:fixed;inset:0;width:100vw;height:100vh;display:block;cursor:crosshair}
+
+/* Crosshair */
+#crosshair{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);pointer-events:none;z-index:10;display:flex;flex-direction:column;align-items:center;gap:6px}
+#crosshair .reticle{width:22px;height:22px;position:relative;opacity:.9}
+#crosshair .reticle::before,#crosshair .reticle::after{content:"";position:absolute;background:rgba(255,255,255,.92);box-shadow:0 0 4px rgba(0,0,0,.85)}
+#crosshair .reticle::before{left:10px;top:2px;width:2px;height:18px}
+#crosshair .reticle::after{top:10px;left:2px;height:2px;width:18px}
+#aimDist{font-size:10px;color:#fff8e8;text-shadow:0 1px 4px #000;background:rgba(0,0,0,.38);padding:1px 6px;border-radius:99px;letter-spacing:.05em}
+
+/* Top HUD */
+.hud-top{position:fixed;top:12px;left:12px;right:12px;display:flex;justify-content:space-between;align-items:flex-start;gap:12px;pointer-events:none;z-index:20}
+.bar{pointer-events:auto;display:flex;flex-wrap:wrap;align-items:center;gap:4px;background:var(--panel);backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:10px;padding:5px 8px;box-shadow:0 8px 24px rgba(0,0,0,.35);max-width:790px}
+.brand{font-weight:800;letter-spacing:.12em;color:#fff;margin-right:2px;font-size:10.5px}
+.brand span{color:var(--acc)}
+select,button.btn{background:rgba(255,255,255,.07);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:3px 6px;font:inherit;font-size:10px;cursor:pointer;transition:background .12s,border-color .12s}
+select:hover,button.btn:hover{background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.25)}
+button.btn.on{background:rgba(255,191,88,.22);border-color:var(--acc);color:#fff8e8}
+select option{background:#12171f;color:var(--fg)}
+
+.stats{pointer-events:auto;display:grid;grid-auto-flow:column;gap:12px;background:var(--panel);backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:10px;padding:7px 12px;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+.stat{display:flex;flex-direction:column;align-items:flex-end}
+.stat b{font-size:13px;color:#fff;font-variant-numeric:tabular-nums;white-space:nowrap}
+.stat span{font-size:9px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim);white-space:nowrap}
+
+/* Status toast / hint */
+#hint{position:fixed;top:102px;left:50%;transform:translateX(-50%);background:rgba(12,16,22,.72);backdrop-filter:blur(8px);border:1px solid var(--line);border-radius:99px;padding:3px 12px;font-size:10px;color:#d8e2ee;pointer-events:none;z-index:15;white-space:nowrap}
+#toast{position:fixed;top:128px;left:50%;transform:translateX(-50%);background:rgba(20,26,36,.88);backdrop-filter:blur(10px);border:1px solid var(--acc);border-radius:99px;padding:4px 14px;font-size:11px;font-weight:700;color:#fff8e8;pointer-events:none;z-index:25;opacity:0;transition:opacity .2s}
+#toast.show{opacity:1}
+.variants{display:none;gap:4px;flex-wrap:wrap;justify-content:center;background:rgba(12,16,22,.78);backdrop-filter:blur(8px);border:1px solid var(--line);border-radius:99px;padding:4px 8px}
+.variants.open{display:flex}
+.varpill{background:rgba(255,255,255,.06);color:var(--dim);border:1px solid transparent;border-radius:99px;padding:2px 9px;font:600 10px monospace;cursor:pointer}
+.varpill:hover{color:#fff;background:rgba(255,255,255,.12)}
+.varpill.active{background:rgba(255,191,88,.24);border-color:var(--acc);color:#fff8e8}
+#zombieHud{display:none;align-items:center;gap:16px;background:rgba(24,10,12,.88);backdrop-filter:blur(10px);border:1px solid rgba(255,95,75,.45);border-radius:12px;padding:8px 18px;box-shadow:0 10px 30px rgba(0,0,0,.55)}
+#zombieHud.open{display:flex}
+.zstat{display:flex;flex-direction:column;align-items:center}
+.zstat b{font-size:15px;color:#fff;font-variant-numeric:tabular-nums}
+.zstat span{font-size:9px;text-transform:uppercase;letter-spacing:.08em;color:#f3a399}
+.zstat.wave b{color:#ff6b52}
+.zstat.hp b{color:#7fd1a6}
+.zstat.pts b{color:#ffbf58}
+
+/* Bottom Weapon Bar */
+.hud-bottom{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:6px;z-index:20;max-width:96vw}
+.weapons{display:flex;gap:5px;flex-wrap:wrap;justify-content:center;background:var(--panel);backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:12px;padding:6px;box-shadow:0 10px 30px rgba(0,0,0,.45)}
+.wep{display:flex;align-items:center;gap:5px;padding:5px 9px;border-radius:7px;border:1px solid transparent;background:rgba(255,255,255,.04);color:var(--dim);cursor:pointer;font-size:11px;transition:all .1s}
+.wep:hover{background:rgba(255,255,255,.1);color:#fff}
+.wep.active{background:rgba(255,191,88,.22);border-color:var(--acc);color:#fff8e8;font-weight:700}
+.wep kbd{background:rgba(0,0,0,.45);border:1px solid rgba(255,255,255,.18);border-radius:4px;padding:0 4px;font:700 10px monospace;color:#fff}
+.subhint{font-size:10px;color:rgba(235,242,250,.82);text-shadow:0 1px 3px #000;background:rgba(0,0,0,.4);padding:2px 10px;border-radius:99px}
+
+/* Slide-out Diagnostics Drawer */
+#drawer{position:fixed;top:0;right:0;width:min(680px,92vw);height:100vh;background:rgba(11,13,16,.96);border-left:1px solid var(--line);z-index:30;transform:translateX(100%);transition:transform .2s ease;display:flex;flex-direction:column;overflow:hidden;user-select:text}
+#drawer.open{transform:translateX(0)}
+#drawer header{padding:12px 16px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center}
+#drawer header h1{margin:0;font-size:13px;letter-spacing:.06em}
+#drawer header h1 span{color:var(--ok)}
+#drawer .body{flex:1;overflow:auto;padding:12px 16px 24px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(122px,1fr));gap:1px;background:var(--line);border:1px solid var(--line);margin-bottom:12px}
+.c{background:var(--bg);padding:8px 10px;display:flex;flex-direction:column;gap:1px}
+.c b{font-size:14px;font-weight:600}
+.c span{color:var(--dim);font-size:9px;text-transform:uppercase;letter-spacing:.06em}
+.c i{color:#6a7685;font-size:9px;font-style:normal;word-break:break-all}
+h2{font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim);margin:14px 0 6px}
+table{width:100%;border-collapse:collapse;font-size:11px}
+th{text-align:left;color:var(--dim);font-weight:500;border-bottom:1px solid var(--line);padding:4px 6px}
+td{padding:3px 6px;border-bottom:1px solid #141a20;vertical-align:top}
+td.m{color:var(--ok);white-space:nowrap}
+td.n{text-align:right;color:#9aa5b1;white-space:nowrap}
+td.e{color:var(--bad);font-size:10px;word-break:break-all}
+em{font-style:normal;color:#6f7a87;font-size:9px;border:1px solid var(--line);border-radius:3px;padding:0 3px;margin-right:2px}
+#log{white-space:pre-wrap;color:#9fb0c4;font-size:10px;max-height:220px;overflow:auto;background:#07090c;border:1px solid var(--line);border-radius:6px;padding:8px;margin:0}
+.wrap{max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:6px}
+</style>
+<script>window.__probe=[];window.addEventListener("error",e=>window.__probe.push("win:"+e.message));window.addEventListener("unhandledrejection",e=>window.__probe.push("rej:"+(e.reason&&e.reason.message||e.reason)));</script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+
+<div id="crosshair">
+  <div class="reticle"></div>
+  <div id="aimDist">-- m</div>
+</div>
+
+<div class="hud-top">
+  <div class="bar">
+    <span class="brand">AFTERSHOCK <span>OFFLINE</span></span>
+    <select id="mapSelect" title="Switch offline map">
+      <option value="2">Meridian</option>
+      <option value="102">Miami</option>
+      <option value="4">Riptide</option>
+      <option value="5">Capsize</option>
+      <option value="101">Sweet Hollow</option>
+      <option value="100">Twin Spires</option>
+    </select>
+    <button class="btn on" id="btnMode" title="Toggle Fly / Walk (F)">Fly [F]</button>
+    <button class="btn" id="btnZombies" title="Toggle Sandbox / Zombies Mode">Sandbox</button>
+    <button class="btn" id="btnNight" title="Toggle Day / Night (N)">Day [N]</button>
+    <button class="btn" id="btnStorm" title="Toggle Rain & Storm (R)">Clear [R]</button>
+    <button class="btn" id="btnSlow" title="Toggle Slow-Motion Bullet Time (T)">1x [T]</button>
+    <button class="btn" id="btnView" title="Cycle Curated Scenic Viewpoints (M)">View [M]</button>
+    <button class="btn" id="btnLoads" title="Toggle Structural Load X-Ray (V)">Loads [V]</button>
+    <button class="btn" id="btnDozer" title="Summon / Exit Bulldozer or Car (B)">Dozer [B]</button>
+    <button class="btn" id="btnHeli" title="Board / Eject Rescue 41 Helicopter (H)">Heli [H]</button>
+    <button class="btn" id="btnJet" title="Fighter Jet Sortie / Pool Breach (J)">Jet [J]</button>
+    <button class="btn" id="btnDemo" title="Controlled Demolition / Breach Dam / Sink Ship (K)">Demo [K]</button>
+    <button class="btn" id="btnDetonate" title="Detonate C4 Charges (E)">Det [E]</button>
+    <button class="btn" id="btnReset" title="Reset Map (X)">Reset [X]</button>
+    <button class="btn on" id="btnShadows" title="Toggle Real-Time Shadows">Shadows</button>
+    <button class="btn on" id="btnGlbCars" title="Toggle HD GLB Car Models (or drop any .glb file onto canvas!)">HD Cars</button>
+    <button class="btn" id="btnLoadGlb" title="Import a custom .glb car model from disk">+ GLB</button>
+    <input type="file" id="glbFileInput" accept=".glb" style="display:none">
+    <button class="btn on" id="btnAudio" title="Toggle Procedural Sound">Audio</button>
+    <button class="btn" id="btnInspector" title="Toggle Engine Inspector">Inspector</button>
+  </div>
+  <div class="stats">
+    <div class="stat"><b id="stSlabs">0</b><span>Slabs</span></div>
+    <div class="stat"><b id="stLoose">0</b><span>Debris</span></div>
+    <div class="stat"><b id="stAwake">0</b><span>Awake</span></div>
+    <div class="stat"><b id="stRemoved">0%</b><span>Destroyed</span></div>
+    <div class="stat"><b id="stFx">0</b><span>FX / Shots</span></div>
+    <div class="stat"><b id="stFps">--</b><span>FPS</span></div>
+  </div>
+</div>
+
+<div id="hint">Click canvas to lock · LMB fire / RMB secondary · WASD move · 1-9,Z,0,P,G weapons · Tab variant · M view · T slow-mo · H heli · B dozer · U grapple</div>
+<div id="toast"></div>
+
+<div class="hud-bottom">
+  <div id="zombieHud">
+    <div class="zstat wave"><b id="zWave">Wave 1</b><span>Outbreak</span></div>
+    <div class="zstat hp"><b id="zHp">100</b><span>Health</span></div>
+    <div class="zstat"><b id="zAmmo">-- / --</b><span id="zGun">Weapon</span></div>
+    <div class="zstat pts"><b id="zPts">500</b><span>Points</span></div>
+    <div class="zstat"><b id="zAlive">0</b><span>Zombies</span></div>
+  </div>
+  <div class="variants" id="variantBar"></div>
+  <div class="weapons" id="weaponBar"></div>
+  <div class="subhint" id="weaponDesc">Impact rocket — Left-click to launch, right-click to detonate charges.</div>
+</div>
+
+<aside id="drawer">
+  <header>
+    <h1>Engine Inspector <span>·</span> <span id="count">–</span> tools</h1>
+    <button class="btn" id="btnCloseDrawer">Close</button>
+  </header>
+  <div class="body">
+    <div class="grid" id="cards"></div>
+    <h2>Live Log</h2>
+    <pre id="log"></pre>
+    <h2>Passes</h2><div class="wrap"><table>
+      <thead><tr><th>tool</th><th>label</th><th></th><th>n</th><th>targets</th><th></th></tr></thead>
+      <tbody id="passlist"></tbody></table></div>
+    <h2>Tools</h2><div class="wrap"><table>
+      <thead><tr><th>tool</th><th>descriptors</th><th>passes</th><th>tables</th><th>tex</th><th>fns</th><th>shader</th><th></th></tr></thead>
+      <tbody id="tools"></tbody></table></div>
+    <h2>Failed / missing</h2><table><tbody id="bad"></tbody></table>
+  </div>
+</aside>
+
+<script type="module" src="./main.js?v=17"></script>
+</body></html>
