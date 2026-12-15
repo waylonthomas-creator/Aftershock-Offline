@@ -242,8 +242,8 @@ struct Camera {
 struct CarUniform {
   model: mat4x4f,
   baseColor: vec4f,
-  pbr: vec4f,      // x=metallic, y=roughness, z=hasTex, w=0
-  emissive: vec4f, // rgb=emissive
+  pbr: vec4f,      // x=metallic, y=roughness, z=hasTex, w=nightfall
+  emissive: vec4f, // rgb=emissive, w=braking
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var<uniform> eyeMatrix: mat4x4f;
@@ -265,6 +265,7 @@ struct Vout {
   @location(0) world: vec3f,
   @location(1) norm: vec3f,
   @location(2) uv: vec2f,
+  @location(3) localPos: vec3f,
 }
 
 @vertex
@@ -276,7 +277,14 @@ fn vs_car(v: Vin) -> Vout {
   o.world = wp;
   o.norm = wn;
   o.uv = v.uv;
+  o.localPos = v.pos;
   return o;
+}
+
+@vertex
+fn vs_car_shadow(v: Vin) -> @builtin(position) vec4f {
+  let wp = (car.model * vec4f(v.pos, 1.0)).xyz;
+  return camera.matrix * vec4f(wp, 1.0);
 }
 
 fn carShadow(wp: vec3f, n: vec3f) -> f32 {
@@ -321,14 +329,27 @@ fn fs_car(i: Vout) -> @location(0) vec4f {
 
   let sunCol = vec3f(2.1, 1.92, 1.65) * (1.0 - night * 0.88) * (1.0 - storm * 0.65) * sh;
   let amb = mix(vec3f(0.28, 0.34, 0.44), vec3f(0.06, 0.08, 0.14), night) * (0.65 + 0.35 * n.y);
-  let diff = albedo * (1.0 - met * 0.85) * (amb + sunCol * ndl);
-  let refl = envCol * (fresnel * (1.15 - rough * 0.65) + 0.18 * (1.0 - rough));
-  var col = diff + refl + sunCol * (fresnel * spec + vec3f(clearcoat)) + car.emissive.rgb * (1.4 + night * 2.0);
+  let ao = 0.55 + 0.45 * smoothstep(0.0, 0.55, i.localPos.y);
+  let diff = albedo * (1.0 - met * 0.85) * (amb + sunCol * ndl) * ao;
+  let refl = envCol * (fresnel * (1.15 - rough * 0.65) + 0.18 * (1.0 - rough)) * ao;
+  var col = diff + refl + sunCol * (fresnel * spec + vec3f(clearcoat));
 
-  // ACES filmic tone-map
+  // ACES filmic tone-map on lit body before adding HDR automotive lamps
   let a = col * (2.51 * col + 0.03);
   let b = col * (2.43 * col + 0.59) + 0.14;
-  return vec4f(pow(clamp(a / b, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2)), clamp(alpha, 0.25, 1.0));
+  var outCol = pow(clamp(a / b, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2));
+
+  // HDR emissive lamps (headlights on +Z at night, taillights/brake lights on -Z)
+  let braking = car.emissive.w;
+  let lampBand = smoothstep(0.35, 0.55, i.localPos.y) * (1.0 - smoothstep(0.95, 1.25, i.localPos.y));
+  let sidePair = smoothstep(0.32, 0.58, abs(i.localPos.x)) * (1.0 - smoothstep(0.88, 1.05, abs(i.localPos.x)));
+  let frontLamp = smoothstep(1.75, 2.08, i.localPos.z) * lampBand * sidePair * (0.25 + 1.55 * max(night, car.pbr.w));
+  let rearLamp = smoothstep(1.75, 2.08, -i.localPos.z) * lampBand * sidePair * (0.20 + 0.70 * night + 1.85 * braking);
+  outCol += car.emissive.rgb * (1.2 + night * 1.8);
+  outCol += vec3f(1.55, 1.48, 1.28) * frontLamp;
+  outCol += vec3f(1.85, 0.12, 0.08) * rearLamp;
+
+  return vec4f(outCol, clamp(alpha, 0.25, 1.0));
 }
 `;
 
@@ -393,6 +414,33 @@ export function createGlbCarRenderer(device, resources, format, depthFormat) {
     depthStencil: { format: depthFormat, depthWriteEnabled: true, depthCompare: "less" },
   });
 
+  const bgl0Shadow = device.createBindGroupLayout({
+    label: "glb.bgl0.shadow",
+    entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: "uniform" } }],
+  });
+  const bg0Shadow = device.createBindGroup({
+    label: "glb.bg0.shadow",
+    layout: bgl0Shadow,
+    entries: [{ binding: 0, resource: { buffer: resources.buffers.sunCamera } }],
+  });
+  const shadowPipeline = device.createRenderPipeline({
+    label: "glb.car.shadow",
+    layout: device.createPipelineLayout({ bindGroupLayouts: [bgl0Shadow, bgl1] }),
+    vertex: {
+      module,
+      entryPoint: "vs_car_shadow",
+      buffers: [{
+        arrayStride: 32,
+        attributes: [
+          { shaderLocation: 0, offset: 0,  format: "float32x3" },
+          { shaderLocation: 1, offset: 12, format: "float32x3" },
+          { shaderLocation: 2, offset: 24, format: "float32x2" },
+        ],
+      }],
+    },
+    primitive: { topology: "triangle-list", cullMode: "none" },
+    depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" },
+  });
   const sampler = device.createSampler({ magFilter: "linear", minFilter: "linear", addressModeU: "repeat", addressModeV: "repeat" });
   const whiteTex = device.createTexture({ size: [1, 1, 1], format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
   device.queue.writeTexture({ texture: whiteTex }, new Uint8Array([255, 255, 255, 255]), { bytesPerRow: 4, rowsPerImage: 1 }, { width: 1, height: 1, depthOrArrayLayers: 1 });
@@ -464,8 +512,8 @@ export function createGlbCarRenderer(device, resources, format, depthFormat) {
     beginFrame(models) {
       for (const m of models) if (m) m.slotCursor = 0;
     },
-    emitDrawCalls(model, pos, headingRad, pitchRad, drawCalls) {
-      if (!model || model.slotCursor >= 8) return;
+    emitDrawCalls(model, pos, headingRad, pitchRad, drawCalls, shadowDrawCalls = null, lightFlags = null) {
+      if (!model || model.slotCursor >= 8) return false;
       const slotIdx = model.slotCursor++;
       const cy = Math.cos(headingRad), sy = Math.sin(headingRad);
       const cp = Math.cos(pitchRad || 0), sp = Math.sin(pitchRad || 0);
@@ -478,11 +526,13 @@ export function createGlbCarRenderer(device, resources, format, depthFormat) {
       ]);
       const data = new Float32Array(28);
       data.set(mat, 0);
+      const nightFlag = lightFlags?.night ? 1.0 : 0.0;
+      const brakeFlag = lightFlags?.braking ? 1.0 : 0.0;
       for (const pr of model.prims) {
         const sl = pr.slots[slotIdx];
         data[16] = pr.baseColor[0]; data[17] = pr.baseColor[1]; data[18] = pr.baseColor[2]; data[19] = pr.baseColor[3];
-        data[20] = pr.metallic; data[21] = pr.roughness; data[22] = pr.hasTex; data[23] = 0;
-        data[24] = pr.emissive[0]; data[25] = pr.emissive[1]; data[26] = pr.emissive[2]; data[27] = 0;
+        data[20] = pr.metallic; data[21] = pr.roughness; data[22] = pr.hasTex; data[23] = nightFlag;
+        data[24] = pr.emissive[0]; data[25] = pr.emissive[1]; data[26] = pr.emissive[2]; data[27] = brakeFlag;
         device.queue.writeBuffer(sl.ubuf, 0, data);
         drawCalls.push({
           pipeline,
@@ -491,7 +541,17 @@ export function createGlbCarRenderer(device, resources, format, depthFormat) {
           vertexCount: pr.vertCount,
           instanceCount: 1,
         });
+        if (shadowDrawCalls) {
+          shadowDrawCalls.push({
+            pipeline: shadowPipeline,
+            bindGroups: [bg0Shadow, sl.bg1],
+            vertexBuffers: [pr.vbuf],
+            vertexCount: pr.vertCount,
+            instanceCount: 1,
+          });
+        }
       }
+      return true;
     },
   };
 }

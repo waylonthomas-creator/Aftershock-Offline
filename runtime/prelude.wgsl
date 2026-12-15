@@ -35,6 +35,7 @@ struct HostLens  { right: vec3f, up: vec3f, forward: vec3f, aperture: f32 }
 // Offset 96 of the camera buffer: the eye's view-projection. coverage.js:
 // "Use that eye's matrix so turning cannot leave the city a frame behind."
 @group(0) @binding(2) var<uniform> eyeMatrix: mat4x4f;
+@group(0) @binding(4) var<uniform> hiddenBodies: array<vec4u, 4>;
 fn streetEyeClip(point: vec3f) -> vec4f { return eyeMatrix * vec4f(point, 1.); }
 
 // The per-instance Thing. The glue reads @builtin(instance_index); the
@@ -291,9 +292,22 @@ fn gridEnds(pair: vec3u) -> mat2x3f {
 fn standingFace(words: vec4u, index: u32) -> BlockCorner {
   return faceAt(words, index, mat4x4f(1.,0.,0.,0., 0.,1.,0.,0., 0.,0.,1.,0., 0.,0.,0.,1.), false);
 }
+fn isHiddenBody(id: u32) -> bool {
+  if (id == 0u) { return false; }
+  for (var k: u32 = 0u; k < 4u; k = k + 1u) {
+    let v = hiddenBodies[k];
+    if (v.x == id || v.y == id || v.z == id || v.w == id) { return true; }
+  }
+  return false;
+}
 fn solidFace(words: vec4u, index: u32) -> BlockCorner {
   let id = (words.w >> 8u) & 8191u;
-  if (id > 0u) { return faceAt(words, index, cityFxFrames[id], true); }
+  if (id > 0u) {
+    if (isHiddenBody(id)) {
+      return BlockCorner(camera.at - camera.forward, vec3f(0., 1., 0.), vec3f(0.), 0u, 0u);
+    }
+    return faceAt(words, index, cityFxFrames[id], true);
+  }
   return standingFace(words, index);
 }
 
@@ -389,7 +403,17 @@ fn project(p: vec3f, cam: Camera) -> vec4f {
   let ndc = c.xyz / max(1e-5, abs(c.w));
   return vec4f(ndc.x * .5 + .5, .5 - ndc.y * .5, ndc.z, c.w);
 }
-fn aerial(rgb: vec3f, at: vec3f) -> vec3f { return rgb; }
+fn aerial(rgb: vec3f, at: vec3f) -> vec3f {
+  let dist = length(at - camera.at);
+  let dark = nightfall();
+  let cover = cloudCover();
+  let density = mix(0.0014, 0.0032, cover) * mix(1.0, 0.72, dark);
+  let haze = min(0.62, 1.0 - exp(-max(0.0, dist - 28.0) * density));
+  let dayFog = mix(vec3f(0.54, 0.68, 0.84), vec3f(0.42, 0.48, 0.56), cover);
+  let nightFog = vec3f(0.024, 0.036, 0.062);
+  let fogCol = mix(dayFog, nightFog, dark);
+  return mix(rgb, fogCol, haze);
+}
 fn cityLightOrigin() -> vec3f { return vec3f(0.); }
 fn localLighting(p: vec3f, up: vec3f) -> vec3f { return vec3f(.5); }
 fn fieldPoint(p: vec3f) -> vec3f { return p; }
@@ -764,7 +788,46 @@ fn miamiLamp(q: vec3f, n: vec3f, eye: vec3f, night: f32, px: f32, live: bool) ->
 }
 fn burstLight(p: vec3f, n: vec3f, ray: vec3f, base: vec3f, specular: vec3f, roughness: f32, film: f32) -> vec3f { return vec3f(0.); }
 fn tubeMaterial(q: vec3f, N: vec3f, at: vec3f, props: vec3f, muzzle: f32) -> vec3f { return vec3f(.4); }
-fn highriseFrom(q: vec3f, axis: u32, m: u32, n: vec3f, bay: vec4f, light: vec3f, observer: vec3f) -> vec3f { return light * .5; }
+fn highriseFrom(q: vec3f, axis: u32, m: u32, n: vec3f, bay: vec4f, light: vec3f, observer: vec3f) -> vec3f {
+  let dark = nightfall();
+  let viewDir = normalize(observer - q);
+  let ndv = clamp(dot(n, viewDir), 0.0, 1.0);
+  if (axis == 1u) {
+    // Roof slab / penthouse trim
+    let roofTint = mix(vec3f(0.42, 0.44, 0.47), vec3f(0.28, 0.30, 0.34), f32(m & 3u) * 0.33);
+    return roofTint * (light + vec3f(0.18, 0.20, 0.24) * (1.0 - dark));
+  }
+  let u = select(q.x, q.z, axis == 0u);
+  let v = q.y;
+  let floorH = 3.6;
+  let bayW = 2.8;
+  let fy = fract(v / floorH);
+  let fx = fract(u / bayW);
+  let floorIdx = floor(v / floorH);
+  let bayIdx = floor(u / bayW);
+  let isSpandrel = fy < 0.26 || fy > 0.94;
+  let isMullion = fx < 0.09 || fx > 0.91;
+  let seed = vec2f(bayIdx + f32(m) * 17.0, floorIdx + f32(axis) * 11.0);
+  let h1 = cityFxHash(seed);
+  let h2 = cityFxHash(seed + vec2f(31.7, 13.1));
+  // Architectural mullion/spandrel tone
+  let frameCol = mix(vec3f(0.32, 0.35, 0.40), vec3f(0.48, 0.46, 0.43), f32((m >> 1u) & 1u));
+  if (isSpandrel || isMullion) {
+    return frameCol * (light + vec3f(0.14, 0.16, 0.20) * (1.0 - dark));
+  }
+  // Curtain-wall glass pane: sky reflection + sun glint in daylight, lit office interiors at night
+  let refl = skyWash(reflect(-viewDir, n));
+  let fres = 0.12 + 0.72 * pow(1.0 - ndv, 3.2);
+  let glassTint = mix(vec3f(0.14, 0.24, 0.34), vec3f(0.20, 0.30, 0.36), h1);
+  let sunSpec = pow(max(0.0, dot(reflect(-viewDir, n), normalize(cityFxSun.xyz))), 48.0) * sunlightPower() * (1.0 - dark) * 0.85;
+  var col = mix(glassTint * (light * 0.85 + vec3f(0.16, 0.20, 0.26)), refl, fres * 0.78) + vec3f(1.0, 0.94, 0.84) * sunSpec;
+  // Nighttime lit office bays (clustered warm/cool bands)
+  let bandLit = step(0.42, cityFxHash(vec2f(floor(bayIdx * 0.25), floorIdx + f32(m) * 7.0)));
+  let lit = bandLit * step(0.32, h2) * dark;
+  let winCol = mix(vec3f(1.05, 0.78, 0.44), vec3f(0.68, 0.86, 1.05), step(0.72, h1));
+  col += winCol * lit * (0.65 + 0.35 * (1.0 - abs(fy - 0.6) * 2.0));
+  return col;
+}
 fn cusp(tan: f32) -> f32 { return 0.; }
 // arrayLength is a WGSL builtin — no stub needed.
 fn lightBank(group: vec3u) -> vec4f { return vec4f(0.); }

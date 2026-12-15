@@ -17,8 +17,9 @@
  *   6 wood/bark fibers, 7 heavy rubble/roof gravel.
  */
 function populatePbrAtlases(device, patinaTex, reliefTex) {
-  const N = 256;
+  const N = 512;
   const LAYERS = 8;
+  const MIP_LEVELS = 10;
   // Fast deterministic tileable periodic value noise
   const hash = (ix, iy, p, seed) => {
     let x = ((ix % p) + p) % p;
@@ -144,18 +145,54 @@ function populatePbrAtlases(device, patinaTex, reliefTex) {
         reliefPixels[idx + 3] = 255;
       }
     }
-    device.queue.writeTexture(
-      { texture: patinaTex, origin: { x: 0, y: 0, z: layer } },
-      patinaPixels,
-      { bytesPerRow: N * 4, rowsPerImage: N },
-      { width: N, height: N, depthOrArrayLayers: 1 }
-    );
-    device.queue.writeTexture(
-      { texture: reliefTex, origin: { x: 0, y: 0, z: layer } },
-      reliefPixels,
-      { bytesPerRow: N * 4, rowsPerImage: N },
-      { width: N, height: N, depthOrArrayLayers: 1 }
-    );
+    // Generate full 10-level mip chain (512 -> 1) for crisp close-up & shimmer-free distant PBR
+    let curPat = patinaPixels;
+    let curRel = reliefPixels;
+    let curW = N;
+    for (let mip = 0; mip < MIP_LEVELS; mip++) {
+      device.queue.writeTexture(
+        { texture: patinaTex, mipLevel: mip, origin: { x: 0, y: 0, z: layer } },
+        curPat,
+        { bytesPerRow: curW * 4, rowsPerImage: curW },
+        { width: curW, height: curW, depthOrArrayLayers: 1 }
+      );
+      device.queue.writeTexture(
+        { texture: reliefTex, mipLevel: mip, origin: { x: 0, y: 0, z: layer } },
+        curRel,
+        { bytesPerRow: curW * 4, rowsPerImage: curW },
+        { width: curW, height: curW, depthOrArrayLayers: 1 }
+      );
+      if (curW <= 1) break;
+      const nextW = curW >> 1;
+      const nextPat = new Uint8Array(nextW * nextW * 4);
+      const nextRel = new Uint8Array(nextW * nextW * 4);
+      for (let y = 0; y < nextW; y++) {
+        const sy = y * 2;
+        for (let x = 0; x < nextW; x++) {
+          const sx = x * 2;
+          const i00 = (sy * curW + sx) * 4;
+          const i10 = (sy * curW + sx + 1) * 4;
+          const i01 = ((sy + 1) * curW + sx) * 4;
+          const i11 = ((sy + 1) * curW + sx + 1) * 4;
+          const di = (y * nextW + x) * 4;
+          for (let c = 0; c < 4; c++) {
+            nextPat[di + c] = (curPat[i00 + c] + curPat[i10 + c] + curPat[i01 + c] + curPat[i11 + c] + 2) >> 2;
+          }
+          // Re-normalize tangent normal (R, G) while box-filtering height (B)
+          const rnx = ((curRel[i00] + curRel[i10] + curRel[i01] + curRel[i11]) / 1020) * 2 - 1;
+          const rny = ((curRel[i00 + 1] + curRel[i10 + 1] + curRel[i01 + 1] + curRel[i11 + 1]) / 1020) * 2 - 1;
+          const nz = Math.sqrt(Math.max(0.05, 1 - rnx * rnx - rny * rny));
+          const inv = 1 / Math.hypot(rnx, rny, nz);
+          nextRel[di + 0] = Math.max(0, Math.min(255, Math.round((rnx * inv * 0.5 + 0.5) * 255)));
+          nextRel[di + 1] = Math.max(0, Math.min(255, Math.round((rny * inv * 0.5 + 0.5) * 255)));
+          nextRel[di + 2] = (curRel[i00 + 2] + curRel[i10 + 2] + curRel[i01 + 2] + curRel[i11 + 2] + 2) >> 2;
+          nextRel[di + 3] = 255;
+        }
+      }
+      curPat = nextPat;
+      curRel = nextRel;
+      curW = nextW;
+    }
   }
 }
 
@@ -251,10 +288,10 @@ function makeTextures(device) {
     size: [1, 1, 1], dimension: "2d", format: "r32uint",
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
   });
-  // binding 14: reliefMap — 256x256x8 HD normal/relief texture_2d_array<f32>
+  // binding 14: reliefMap — 512x512x8 mipmapped HD normal/relief texture_2d_array<f32>
   tex[14] = device.createTexture({
     label: "pbr.reliefMap",
-    size: [256, 256, 8], dimension: "2d", format: "rgba8unorm",
+    size: [512, 512, 8], mipLevelCount: 10, dimension: "2d", format: "rgba8unorm",
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
   });
   // binding 15: crewTextile — texture_2d_array<f32>
@@ -262,10 +299,10 @@ function makeTextures(device) {
   // binding 16: crewDetail
   t2d(16);
   // binding 17: repeatSampler
-  // binding 18: patinaMap — 256x256x8 HD weathering/roughness texture_2d_array<f32>
+  // binding 18: patinaMap — 512x512x8 mipmapped HD weathering/roughness texture_2d_array<f32>
   tex[18] = device.createTexture({
     label: "pbr.patinaMap",
-    size: [256, 256, 8], dimension: "2d", format: "rgba8unorm",
+    size: [512, 512, 8], mipLevelCount: 10, dimension: "2d", format: "rgba8unorm",
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
   });
   populatePbrAtlases(device, tex[18], tex[14]);
@@ -460,6 +497,7 @@ export function buildBindGroups(device) {
   const lensBuf = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const eyeBuf = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const stillPoolBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const hiddenBodiesBuf = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const waterBuf = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 
   const storages = STORAGE_NAMES.map(name => makeStorage(device, name));
@@ -472,13 +510,13 @@ export function buildBindGroups(device) {
     usage: GPUTextureUsage.RENDER_ATTACHMENT,
   });
   const samplers = {
-    17: device.createSampler({ addressModeU: "repeat", addressModeV: "repeat", magFilter: "linear", minFilter: "linear" }),
+    17: device.createSampler({ addressModeU: "repeat", addressModeV: "repeat", magFilter: "linear", minFilter: "linear", mipmapFilter: "linear", maxAnisotropy: 8 }),
     27: device.createSampler({ magFilter: "linear", minFilter: "linear" }),
     28: device.createSampler({ compare: "less", magFilter: "linear", minFilter: "linear" }),
   };
 
   return {
-    buffers: { camera: cameraBuf, portalCamera: portalCameraBuf, sunCamera: sunCameraBuf, lens: lensBuf, eye: eyeBuf, stillPool: stillPoolBuf, water: waterBuf, storages, byName: storageByName },
+    buffers: { camera: cameraBuf, portalCamera: portalCameraBuf, sunCamera: sunCameraBuf, lens: lensBuf, eye: eyeBuf, stillPool: stillPoolBuf, hiddenBodies: hiddenBodiesBuf, water: waterBuf, storages, byName: storageByName },
     textures,
     views,
     shadowDepthView: views[12],
@@ -588,7 +626,7 @@ function layoutEntryFor(d) {
 function resourceEntryFor(d, resources, device) {
   const { buffers, views, samplers } = resources;
   if (d.group === 0) {
-    const map = [buffers.camera, buffers.lens, buffers.eye, buffers.stillPool];
+    const map = [buffers.camera, buffers.lens, buffers.eye, buffers.stillPool, buffers.hiddenBodies];
     return { binding: d.binding, resource: { buffer: map[d.binding] } };
   }
   if (d.group === 1) {
@@ -1295,11 +1333,151 @@ export function uploadPortalCamera(device, buffers, camera) {
   device.queue.writeBuffer(buffers.portalCamera, 0, cam);
 }
 
+export function uploadHiddenBodies(device, buffers, bodyIds) {
+  if (!buffers?.hiddenBodies) return;
+  const arr = new Uint32Array(16);
+  const n = Math.min(16, bodyIds?.length || 0);
+  for (let i = 0; i < n; i++) arr[i] = bodyIds[i] >>> 0;
+  device.queue.writeBuffer(buffers.hiddenBodies, 0, arr);
+}
+
+export function createSceneTarget(device, width, height) {
+  const tex = device.createTexture({
+    label: "scene.hdr",
+    size: [width, height],
+    format: "rgba16float",
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+  });
+  return { tex, view: tex.createView() };
+}
+
+export function createPostPipeline(device, swapchainFormat) {
+  const code = /* wgsl */`
+struct PostParams {
+  bloom: f32,
+  vignette: f32,
+  hurt: f32,
+  time: f32,
+  texelSize: vec2f,
+  pad: vec2f,
+}
+@group(0) @binding(0) var<uniform> params: PostParams;
+@group(0) @binding(1) var sceneTex: texture_2d<f32>;
+@group(0) @binding(2) var sceneSampler: sampler;
+
+struct PostOut {
+  @builtin(position) pos: vec4f,
+  @location(0) uv: vec2f,
+}
+
+@vertex fn vs_post(@builtin(vertex_index) idx: u32) -> PostOut {
+  let x = f32(idx & 1u) * 4.0 - 1.0;
+  let y = f32(idx >> 1u) * 4.0 - 1.0;
+  var o: PostOut;
+  o.pos = vec4f(x, y, 0.0, 1.0);
+  o.uv = vec2f(x * 0.5 + 0.5, 0.5 - y * 0.5);
+  return o;
+}
+
+fn brightKnee(c: vec3f) -> vec3f {
+  let l = max(c.r, max(c.g, c.b));
+  let k = max(0.0, l - 0.85);
+  return c * (k / max(l, 1e-4));
+}
+
+@fragment fn fs_post(v: PostOut) -> @location(0) vec4f {
+  var col = textureSample(sceneTex, sceneSampler, v.uv).rgb;
+
+  // Dual-radius 13-tap bloom on HDR emissives (> 0.85)
+  if (params.bloom > 0.001) {
+    let t1 = params.texelSize * 2.2;
+    let t2 = params.texelSize * 5.5;
+    var b = brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f(-t1.x, -t1.y)).rgb);
+    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f( t1.x, -t1.y)).rgb);
+    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f(-t1.x,  t1.y)).rgb);
+    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f( t1.x,  t1.y)).rgb);
+    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f( t2.x,  0.0)).rgb) * 0.7;
+    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f(-t2.x,  0.0)).rgb) * 0.7;
+    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f( 0.0,  t2.y)).rgb) * 0.7;
+    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f( 0.0, -t2.y)).rgb) * 0.7;
+    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f(-t2.x, -t2.y)).rgb) * 0.5;
+    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f( t2.x, -t2.y)).rgb) * 0.5;
+    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f(-t2.x,  t2.y)).rgb) * 0.5;
+    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f( t2.x,  t2.y)).rgb) * 0.5;
+    col += (b / 8.8) * params.bloom * 0.42;
+  }
+
+  // Soft HDR highlight roll-off (no double gamma — scene shaders already output sRGB)
+  let luma = dot(col, vec3f(0.2126, 0.7152, 0.0722));
+  if (luma > 1.0) {
+    col = col / (1.0 + (luma - 1.0) * 0.45);
+  }
+
+  // Subtle radial vignette
+  let d = v.uv - vec2f(0.5);
+  let r2 = dot(d, d);
+  col *= 1.0 - r2 * 0.48 * params.vignette;
+
+  // Zombies crimson damage / low-HP wash
+  if (params.hurt > 0.001) {
+    let edge = smoothstep(0.10, 0.52, r2);
+    let pulse = 0.85 + 0.15 * sin(params.time * 7.0);
+    let wash = clamp(edge * params.hurt * pulse * 0.85, 0.0, 0.78);
+    col = mix(col, vec3f(0.62, 0.04, 0.05), wash);
+  }
+
+  return vec4f(clamp(col, vec3f(0.0), vec3f(1.0)), 1.0);
+}
+`;
+  const module = device.createShaderModule({ label: "post.builtin", code });
+  const bgl = device.createBindGroupLayout({
+    label: "post.bgl",
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
+    ],
+  });
+  const pipeline = device.createRenderPipeline({
+    label: "post.pipe",
+    layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
+    vertex: { module, entryPoint: "vs_post" },
+    fragment: { module, entryPoint: "fs_post", targets: [{ format: swapchainFormat }] },
+    primitive: { topology: "triangle-list" },
+  });
+  const uniformBuf = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const sampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
+  return { pipeline, bgl, uniformBuf, sampler, bindGroup: null };
+}
+
+export function rebuildPostBindGroup(device, postState, sceneColorView) {
+  if (!postState || !sceneColorView) return;
+  postState.bindGroup = device.createBindGroup({
+    label: "post.bg",
+    layout: postState.bgl,
+    entries: [
+      { binding: 0, resource: { buffer: postState.uniformBuf } },
+      { binding: 1, resource: sceneColorView },
+      { binding: 2, resource: postState.sampler },
+    ],
+  });
+}
+
+export function uploadPostParams(device, postState, { bloom = 1, vignette = 1, hurt = 0, time = 0, width = 1280, height = 720 }) {
+  if (!postState) return;
+  const f = new Float32Array([bloom, vignette, hurt, time, 1 / Math.max(1, width), 1 / Math.max(1, height), 0, 0]);
+  device.queue.writeBuffer(postState.uniformBuf, 0, f);
+}
+
 /**
  * Render one frame: optional 2048x2048 shadow depth pass, optional 512x512 live portal pass,
- * then main color+depth pass.
+ * HDR main color+depth pass, and optional fullscreen post-processing pass.
  */
-export function renderFrame({ device, context, depthView, shadowDepthView, shadowDrawCalls, portalColorView, portalDepthView, portalDrawCalls, drawCalls, clearColor }) {
+export function renderFrame({
+  device, context, depthView, shadowDepthView, shadowDrawCalls,
+  portalColorView, portalDepthView, portalDrawCalls,
+  sceneColorView, postPass, drawCalls, clearColor,
+}) {
   const encoder = device.createCommandEncoder();
   if (shadowDepthView && shadowDrawCalls && shadowDrawCalls.length) {
     const spass = encoder.beginRenderPass({
@@ -1314,6 +1492,9 @@ export function renderFrame({ device, context, depthView, shadowDepthView, shado
     for (const dc of shadowDrawCalls) {
       spass.setPipeline(dc.pipeline);
       for (let i = 0; i < dc.bindGroups.length; i++) spass.setBindGroup(i, dc.bindGroups[i]);
+      if (dc.vertexBuffers) {
+        for (let i = 0; i < dc.vertexBuffers.length; i++) spass.setVertexBuffer(i, dc.vertexBuffers[i]);
+      }
       spass.draw(dc.vertexCount || 4, dc.instanceCount || 1, 0, 0);
     }
     spass.end();
@@ -1340,9 +1521,11 @@ export function renderFrame({ device, context, depthView, shadowDepthView, shado
     }
     ppass.end();
   }
+  const swapView = context.getCurrentTexture().createView();
+  const mainTarget = (sceneColorView && postPass?.bindGroup) ? sceneColorView : swapView;
   const pass = encoder.beginRenderPass({
     colorAttachments: [{
-      view: context.getCurrentTexture().createView(),
+      view: mainTarget,
       loadOp: "clear",
       storeOp: "store",
       clearValue: clearColor || { r: 0.45, g: 0.62, b: 0.82, a: 1 },
@@ -1363,5 +1546,20 @@ export function renderFrame({ device, context, depthView, shadowDepthView, shado
     pass.draw(dc.vertexCount || 4, dc.instanceCount || 1, 0, 0);
   }
   pass.end();
+
+  if (sceneColorView && postPass?.pipeline && postPass?.bindGroup) {
+    const ppass = encoder.beginRenderPass({
+      colorAttachments: [{
+        view: swapView,
+        loadOp: "clear",
+        storeOp: "store",
+        clearValue: { r: 0, g: 0, b: 0, a: 1 },
+      }],
+    });
+    ppass.setPipeline(postPass.pipeline);
+    ppass.setBindGroup(0, postPass.bindGroup);
+    ppass.draw(3, 1, 0, 0);
+    ppass.end();
+  }
   device.queue.submit([encoder.finish()]);
 }

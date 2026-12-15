@@ -118,6 +118,11 @@ export function createHudController() {
       camState.shadows = !camState.shadows;
       el("btnShadows").classList.toggle("on", camState.shadows);
     });
+    el("btnBloom")?.addEventListener("click", () => {
+      camState.bloom = !camState.bloom;
+      el("btnBloom").classList.toggle("on", camState.bloom);
+      showToast(camState.bloom ? "HDR Bloom ON" : "HDR Bloom OFF");
+    });
     el("btnGlbCars").addEventListener("click", () => {
       camState.glbCars = !camState.glbCars;
       el("btnGlbCars").classList.toggle("on", camState.glbCars);

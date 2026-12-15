@@ -8,8 +8,9 @@ import { Host, installGlobal } from "./gpu.mjs";
 import { Scheduler } from "./scheduler.mjs";
 import { compose } from "./render.mjs";
 import {
-  buildBindGroups, uploadCamera, createPipeline, createShadowPipeline,
+  buildBindGroups, uploadCamera, uploadHiddenBodies, createPipeline, createShadowPipeline,
   createWaterPipeline, createGravelPipeline, createSkyPipeline, createPortalPipeline,
+  createSceneTarget, createPostPipeline, rebuildPostBindGroup, uploadPostParams,
   uploadPortalCamera, buildMeshBuffers, renderFrame,
 } from "./draw.mjs";
 import { createGlbCarRenderer } from "./glb.mjs";
@@ -115,24 +116,30 @@ async function boot() {
   // ---- Canvas & auto-resize
   const ctx = canvas.getContext("webgpu");
   let format = "bgra8unorm";
+  const sceneFormat = "rgba16float";
   const depthFormat = "depth24plus";
   let depthTex = null, depthView = null;
+  let sceneTarget = null, postState = null;
   function resizeCanvas() {
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     const w = Math.max(320, Math.floor(window.innerWidth * dpr));
     const h = Math.max(240, Math.floor(window.innerHeight * dpr));
-    if (canvas.width === w && canvas.height === h && depthView) return;
+    if (canvas.width === w && canvas.height === h && depthView && sceneTarget) return;
     canvas.width = w;
     canvas.height = h;
     if (device) {
       depthTex?.destroy?.();
       depthTex = device.createTexture({ size: [w, h], format: depthFormat, usage: GPUTextureUsage.RENDER_ATTACHMENT });
       depthView = depthTex.createView();
+      sceneTarget?.tex?.destroy?.();
+      sceneTarget = createSceneTarget(device, w, h);
+      if (postState) rebuildPostBindGroup(device, postState, sceneTarget.view);
     }
   }
   if (ctx && device) {
     format = navigator.gpu.getPreferredCanvasFormat();
     ctx.configure({ device, format, alphaMode: "opaque" });
+    postState = createPostPipeline(device, format);
   }
   resizeCanvas();
   window.addEventListener("resize", resizeCanvas);
@@ -177,7 +184,7 @@ async function boot() {
       if (!okSet.has(name)) continue;
       if (!/fn\s+vertex\s*\(/.test(entry.source) || !/fn\s+fragment\s*\(/.test(entry.source)) continue;
       try {
-        pipelines.set(name, createPipeline(device, { name, pipeline: entry.mod.pipeline, vertexAttrs: entry.vertexAttrs }, entry.sm, entry.source, res, format, depthFormat));
+        pipelines.set(name, createPipeline(device, { name, pipeline: entry.mod.pipeline, vertexAttrs: entry.vertexAttrs }, entry.sm, entry.source, res, sceneFormat, depthFormat));
       } catch (e) { pipeFailed.push(`${name}: ${e.message}`); }
     }
     drawInfo.pipelines = pipelines.size;
@@ -194,10 +201,10 @@ async function boot() {
     s.game = initialMapId; s.nextGame = initialMapId;
     if (initialZombies) { s.zombies = true; outbreakEnterMod?.enterZombies?.(); }
 
-    const waterPipe = createWaterPipeline(device, res, format, depthFormat);
-    const gravelPipe = createGravelPipeline(device, res, format, depthFormat);
-    const skyPipe = createSkyPipeline(device, res, format, depthFormat);
-    glbRenderer = createGlbCarRenderer(device, res, format, depthFormat);
+    const waterPipe = createWaterPipeline(device, res, sceneFormat, depthFormat);
+    const gravelPipe = createGravelPipeline(device, res, sceneFormat, depthFormat);
+    const skyPipe = createSkyPipeline(device, res, sceneFormat, depthFormat);
+    glbRenderer = createGlbCarRenderer(device, res, sceneFormat, depthFormat);
     (async () => {
       for (const [slot, url, label, len] of [
         ["sport",  "./models/car_concept.glb",    "Concept Supercar", 4.6],
@@ -228,13 +235,13 @@ async function boot() {
     const winchMesh = buildHeldMesh("winch");
 
     const sceneryCtrl = createSceneryController({
-      device, res, sceneFormat: format, depthFormat, prelude, resourcesSet,
+      device, res, sceneFormat, depthFormat, prelude, resourcesSet,
       shaders, modules, entitiesByComp, mapModuleBuffers: gpuWriter.mapModuleBuffers, say, srcBase: SRC,
     });
     sceneryCtrl.loadSceneryForMap(initialMapId);
 
     const zombiesCtrl = createZombiesController({
-      device, res, sceneFormat: format, depthFormat, prelude, resourcesSet,
+      device, res, sceneFormat, depthFormat, prelude, resourcesSet,
       outbreakEnterMod, mapModuleBuffers: gpuWriter.mapModuleBuffers, say, srcBase: SRC, s, camCtrl, el, nextSeed,
     });
     if (initialZombies) zombiesCtrl.ensureZombiesPipeline();
@@ -348,26 +355,35 @@ async function boot() {
       if (pipe("fixed") && c.liveSolidRows > 0) drawCalls.push({ pipeline: pipe("fixed").pipeline, bindGroups: pipe("fixed").bindGroups, vertexCount: 4, instanceCount: c.liveSolidRows * 3 });
       if (pipe("moving") && c.liveLooseRows > 0) drawCalls.push({ pipeline: pipe("moving").pipeline, bindGroups: pipe("moving").bindGroups, vertexCount: 4, instanceCount: c.liveLooseRows * 3 });
 
+      const hiddenIds = [];
       if (camState.glbCars && glbRenderer && s.status?.road?.vehicles?.length) {
         glbRenderer.beginFrame([glbModels.custom, glbModels.sport, glbModels.patrol, glbModels.truck]);
-        for (const v of s.status.road.vehicles) {
-          if (v.dozer) continue;
+        const brakesMask = s.status.road.brakes || 0;
+        const isNight = camState.nightBlend > 0.35;
+        s.status.road.vehicles.forEach((v, idx) => {
+          if (v.dozer) return;
           const nm = (v.name || "").toLowerCase();
           const m = glbModels.custom
             || (nm.includes("patrol") ? glbModels.patrol : nm.includes("cab") ? glbModels.truck : glbModels.sport)
             || glbModels.sport || glbModels.patrol || glbModels.truck;
-          if (!m) continue;
+          if (!m) return;
           const hLen = Math.hypot(v.dx || 0, v.dz || 0);
           const heading = hLen > 0.05 ? Math.atan2(v.dx, v.dz) : 0;
           const pitch = Math.asin(Math.max(-0.5, Math.min(0.5, v.dy || 0)));
           const groundY = Math.max(0.02, (v.y || 0.7) - (v.halfH || 0.72));
-          glbRenderer.emitDrawCalls(m, [v.x, groundY, v.z], heading, pitch, drawCalls);
-        }
+          const drawn = glbRenderer.emitDrawCalls(
+            m, [v.x, groundY, v.z], heading, pitch, drawCalls,
+            camState.shadows ? shadowDrawCalls : null,
+            { night: isNight, braking: !!(brakesMask & (1 << idx)) }
+          );
+          if (drawn && v.id) hiddenIds.push(v.id);
+        });
       }
+      uploadHiddenBodies(device, res.buffers, hiddenIds);
 
       if (pipe("fronds") && c.liveGreenRows > 0) drawCalls.push({ pipeline: pipe("fronds").pipeline, bindGroups: pipe("fronds").bindGroups, vertexCount: 4, instanceCount: Math.min(c.liveGreenRows * 10, 450000) });
       if (pipe("scree") && c.liveBankRows > 0) drawCalls.push({ pipeline: pipe("scree").pipeline, bindGroups: pipe("scree").bindGroups, vertexCount: 33, instanceCount: Math.min(c.liveBankRows, 65000) });
-      if (pipe("gravel") && c.liveGranuleRows > 0) drawCalls.push({ pipeline: gravelPipe.pipeline, bindGroups: gravelPipe.bindGroups, vertexCount: 29, instanceCount: Math.min(c.liveGranuleRows, 32768) });
+      if (gravelPipe && c.liveGranuleRows > 0) drawCalls.push({ pipeline: gravelPipe.pipeline, bindGroups: gravelPipe.bindGroups, vertexCount: 29, instanceCount: Math.min(c.liveGranuleRows, 32768) });
       if (pipe("cord") && cordThing?.cord?.count > 0) drawCalls.push({ pipeline: pipe("cord").pipeline, bindGroups: pipe("cord").bindGroups, vertexCount: 48, instanceCount: cordThing.cord.count });
       if (pipe("colony") && colonyThing?.colony?.count > 0) drawCalls.push({ pipeline: pipe("colony").pipeline, bindGroups: pipe("colony").bindGroups, vertexCount: 1488, instanceCount: colonyThing.colony.count });
       if (pipe("crowd") && crowdThing?.crowd?.full > 0) drawCalls.push({ pipeline: pipe("crowd").pipeline, bindGroups: pipe("crowd").bindGroups, vertexCount: 9560, instanceCount: crowdThing.crowd.full });
@@ -402,12 +418,22 @@ async function boot() {
       if (pipe("winch") && winchMesh?.vertexCount > 0 && s.tool === 10) drawCalls.push({ pipeline: pipe("winch").pipeline, bindGroups: pipe("winch").bindGroups, vertexBuffers: winchMesh.vertexBuffers, vertexCount: winchMesh.vertexCount, instanceCount: 1 });
 
       drawInfo.drawCalls = drawCalls.length;
+      uploadPostParams(device, postState, {
+        bloom: camState.bloom ? 1.0 : 0.0,
+        vignette: 1.0,
+        hurt: zombiesCtrl.getHurtIntensity(),
+        time: globalThis.time.now,
+        width: canvas.width,
+        height: canvas.height,
+      });
       renderFrame({
         device, context: ctx, depthView,
         shadowDepthView: camState.shadows ? res.shadowDepthView : null, shadowDrawCalls,
         portalColorView: portalDrawCalls.length ? res.portalColorView : null,
         portalDepthView: portalDrawCalls.length ? res.portalDepthView : null,
         portalDrawCalls,
+        sceneColorView: sceneTarget?.view,
+        postPass: postState,
         drawCalls,
         clearColor: { r: 0.45 * (1 - nb) + 0.04 * nb, g: 0.62 * (1 - nb) + 0.07 * nb, b: 0.82 * (1 - nb) + 0.13 * nb, a: 1 },
       });
