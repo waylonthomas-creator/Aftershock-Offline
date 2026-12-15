@@ -6,10 +6,11 @@
 import { compose } from "../render.mjs";
 import { createPipeline, buildMeshBuffers, computeViewProjection } from "../draw.mjs";
 import { wrapAt, wrapVec3 } from "./store.mjs";
+import { recordZombiesProgress, loadZombiesRecords } from "./settings.mjs";
 
 export function createZombiesController({
   device, res, sceneFormat, depthFormat, prelude, resourcesSet,
-  outbreakEnterMod, mapModuleBuffers, entitiesByComp, say, srcBase, s, camCtrl, el, nextSeed,
+  outbreakEnterMod, mapModuleBuffers, entitiesByComp, say, srcBase, s, camCtrl, el, nextSeed, onRecordsUpdated,
 }) {
   const { camState, buildCamera } = camCtrl;
   let zombieActorsMod = null, zombieActorsPipe = null, zombieLoading = false;
@@ -19,6 +20,8 @@ export function createZombiesController({
   let zombieArsenalMod = null;
   let wallMod = null, powerMod = null, suppliesMod = null;
   let hurtIntensity = 0;
+  let runRecordedOver = false;
+  let lastRecordSaveAt = 0;
 
   async function ensureZombiesPipeline() {
     if (zombieActorsPipe || zombieLoading) return;
@@ -134,6 +137,7 @@ export function createZombiesController({
 
     for (const t of texts) {
       if (!t?.text || !t.at || (t.style && t.style.includes("display:none"))) continue;
+      if ((t.at.space ?? t.at[0]) !== 1) continue;
       const wx = t.at.x ?? t.at[1] ?? 0;
       const wy = t.at.y ?? t.at[2] ?? 0;
       const wz = t.at.z ?? t.at[3] ?? 0;
@@ -143,6 +147,10 @@ export function createZombiesController({
       const nx = (M[0] * wx + M[4] * wy + M[8]  * wz + M[12]) / cw;
       const ny = (M[1] * wx + M[5] * wy + M[9]  * wz + M[13]) / cw;
       if (nx < -1.08 || nx > 1.08 || ny < -1.08 || ny > 1.08) continue;
+
+      const px = (nx * 0.5 + 0.5) * W;
+      const py = (0.5 - ny * 0.5) * H;
+      if (px < 12 || px > W - 12 || py < 12 || py > H - 12) continue;
 
       let node = signPool[used];
       if (!node) {
@@ -154,14 +162,147 @@ export function createZombiesController({
       used++;
       const dist = Math.hypot(wx - cam.at[0], wy - cam.at[1], wz - cam.at[2]);
       const scale = Math.max(0.68, Math.min(1.15, 11 / Math.max(4, dist)));
+      const clampedY = Math.max(58, Math.min(H - 148, py));
       node.style.display = "";
-      node.style.left = `${((nx * 0.5 + 0.5) * W).toFixed(1)}px`;
-      node.style.top = `${((0.5 - ny * 0.5) * H).toFixed(1)}px`;
+      node.style.left = `${px.toFixed(1)}px`;
+      node.style.top = `${clampedY.toFixed(1)}px`;
       node.style.fontSize = `${Math.round(12 * scale)}px`;
       node.style.opacity = String(Math.max(0.25, Math.min(1, (26 - dist) / 8)));
       node.textContent = String(t.text);
     }
     for (let i = used; i < signPool.length; i++) signPool[i].style.display = "none";
+  }
+
+  function drawRadar(w, pl) {
+    const wrap = el("zombieRadarWrap");
+    const cv = el("zombieRadar");
+    if (!wrap || !cv) return;
+    if (!s.zombies || !w || !pl) {
+      wrap.classList.remove("open");
+      return;
+    }
+    wrap.classList.add("open");
+    const ctx = cv.getContext("2d");
+    if (!ctx) return;
+    const S = cv.width, R = S * 0.5, MAX_R = R - 8, RANGE = 44;
+    ctx.clearRect(0, 0, S, S);
+
+    // Clip to circle & draw range rings + FOV wedge
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(R, R, MAX_R + 2, 0, Math.PI * 2);
+    ctx.clip();
+
+    ctx.strokeStyle = "rgba(118,244,255,0.14)";
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(R, R, MAX_R * 0.5, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(R, R, MAX_R, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(R - MAX_R, R); ctx.lineTo(R + MAX_R, R);
+    ctx.moveTo(R, R - MAX_R); ctx.lineTo(R, R + MAX_R);
+    ctx.stroke();
+
+    // Player FOV cone pointing UP
+    ctx.fillStyle = "rgba(118,244,255,0.09)";
+    ctx.beginPath();
+    ctx.moveTo(R, R);
+    ctx.arc(R, R, MAX_R, -Math.PI * 0.5 - 0.52, -Math.PI * 0.5 + 0.52);
+    ctx.closePath();
+    ctx.fill();
+
+    // Heading-up projection: forward = (sin(yaw), cos(yaw)), right = (-cos(yaw), sin(yaw))
+    const sy = Math.sin(camState.yaw), cy = Math.cos(camState.yaw);
+    const toRadar = (wx, wz, clampEdge = false) => {
+      const dx = wx - (pl.x || 0), dz = wz - (pl.z || 0);
+      const fwd = dx * sy + dz * cy;
+      const right = -dx * cy + dz * sy;
+      let rx = (right / RANGE) * MAX_R;
+      let ry = (-fwd / RANGE) * MAX_R;
+      const d = Math.hypot(rx, ry);
+      if (clampEdge && d > MAX_R - 4) {
+        const sc = (MAX_R - 4) / d;
+        rx *= sc; ry *= sc;
+      } else if (!clampEdge && d > MAX_R) {
+        return null;
+      }
+      return [R + rx, R + ry];
+    };
+
+    const nav = s.outbreakNav;
+    // Wall-buys (small crisp white squares)
+    try {
+      const racks = wallMod?.wallSites?.(nav);
+      if (Array.isArray(racks)) {
+        ctx.fillStyle = "rgba(235,244,255,0.75)";
+        for (const rk of racks) {
+          const pt = toRadar(rk.x, rk.z, false);
+          if (pt) ctx.fillRect(pt[0] - 2, pt[1] - 2, 4, 4);
+        }
+      }
+    } catch {}
+
+    // Stations (Gale, Vesper, Ammo, Armor)
+    if (Array.isArray(w.stations)) {
+      for (const st of w.stations) {
+        const pt = toRadar(st.x ?? 0, st.z ?? 0, true);
+        if (!pt) continue;
+        const kind = String(st.kind || "").toLowerCase();
+        ctx.fillStyle = kind === "gale" ? "#7affc5"
+          : kind === "vesper" ? "#efafff"
+          : kind === "armor" ? "#86cdfd"
+          : "#ffce79";
+        ctx.beginPath();
+        if (kind === "gale" || kind === "vesper") {
+          ctx.moveTo(pt[0], pt[1] - 4);
+          ctx.lineTo(pt[0] + 4, pt[1]);
+          ctx.lineTo(pt[0], pt[1] + 4);
+          ctx.lineTo(pt[0] - 4, pt[1]);
+          ctx.closePath();
+          ctx.fill();
+        } else {
+          ctx.arc(pt[0], pt[1], 3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+
+    // Power switch (clamped to rim while power is OFF)
+    try {
+      const pSite = !w.powerOn ? (powerMod?.powerSite?.(nav, w) || nav?.powerSite) : null;
+      if (pSite && Number.isFinite(pSite.x) && Number.isFinite(pSite.z)) {
+        const pt = toRadar(pSite.x, pSite.z, true);
+        if (pt) {
+          ctx.fillStyle = "#ffe066";
+          ctx.beginPath();
+          ctx.arc(pt[0], pt[1], 4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    } catch {}
+
+    // Zombies & Canine Hounds
+    if (Array.isArray(w.enemies)) {
+      for (const e of w.enemies) {
+        if (!(e.hp > 0) || e.dead) continue;
+        const pt = toRadar(e.x, e.z, false);
+        if (!pt) continue;
+        ctx.fillStyle = e.kind === 5 ? "#ffaa33" : "#ff4f5e";
+        ctx.beginPath();
+        ctx.arc(pt[0], pt[1], e.kind === 5 ? 3.5 : 2.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Player chevron at center
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.moveTo(R, R - 5);
+    ctx.lineTo(R + 4, R + 4);
+    ctx.lineTo(R, R + 2);
+    ctx.lineTo(R - 4, R + 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
   }
 
   function updatePrompt(w, pl) {
@@ -273,35 +414,36 @@ export function createZombiesController({
       const zMod = outbreakEnterMod?.zombies?.();
       if (zMod?.playSurvival && s.ready && lensThing) {
         const k = camState.keys;
+        const p = !camState.paused;
         const a = {
           move: {
-            forward: (k.has("KeyW") ? 1 : 0) - (k.has("KeyS") ? 1 : 0),
-            right: (k.has("KeyD") ? 1 : 0) - (k.has("KeyA") ? 1 : 0),
+            forward: p ? ((k.has("KeyW") ? 1 : 0) - (k.has("KeyS") ? 1 : 0)) : 0,
+            right: p ? ((k.has("KeyD") ? 1 : 0) - (k.has("KeyA") ? 1 : 0)) : 0,
           },
-          fire: zBtn("fire", camState.mouseDownL),
-          alt: zBtn("alt", camState.mouseDownR),
-          det: zBtn("det", k.has("KeyE")),
-          jump: zBtn("jump", k.has("Space")),
-          lower: zBtn("lower", k.has("KeyC") || k.has("ControlLeft")),
-          run: zBtn("run", k.has("ShiftLeft") || k.has("ShiftRight")),
+          fire: zBtn("fire", p && camState.mouseDownL),
+          alt: zBtn("alt", p && camState.mouseDownR),
+          det: zBtn("det", p && k.has("KeyE")),
+          jump: zBtn("jump", p && k.has("Space")),
+          lower: zBtn("lower", p && (k.has("KeyC") || k.has("ControlLeft"))),
+          run: zBtn("run", p && (k.has("ShiftLeft") || k.has("ShiftRight"))),
           hook: zBtn("hook", false),
           stunts: zBtn("stunts", false),
           train: zBtn("train", false),
-          one: zBtn("one", k.has("Digit1")),
-          two: zBtn("two", k.has("Digit2")),
-          three: zBtn("three", k.has("Digit3")),
-          four: zBtn("four", k.has("Digit4")),
-          five: zBtn("five", k.has("Digit5")),
-          replay: zBtn("replay", k.has("KeyR")),
-          next: zBtn("next", k.has("KeyQ")),
-          site: zBtn("site", k.has("KeyV")),
+          one: zBtn("one", p && k.has("Digit1")),
+          two: zBtn("two", p && k.has("Digit2")),
+          three: zBtn("three", p && k.has("Digit3")),
+          four: zBtn("four", p && k.has("Digit4")),
+          five: zBtn("five", p && k.has("Digit5")),
+          replay: zBtn("replay", p && k.has("KeyR")),
+          next: zBtn("next", p && k.has("KeyQ")),
+          site: zBtn("site", p && k.has("KeyV")),
           fly: zBtn("fly", false),
           slow: zBtn("slow", false),
           reset: zBtn("reset", false),
           info: zBtn("info", false),
           inspect: zBtn("inspect", false),
-          sling: zBtn("sling", k.has("KeyL")),
-          gravity: zBtn("gravity", k.has("KeyG")),
+          sling: zBtn("sling", p && k.has("KeyL")),
+          gravity: zBtn("gravity", p && k.has("KeyG")),
           blockPointer: false,
         };
         safeStep("zombies.playSurvival", () => {
@@ -354,12 +496,43 @@ export function createZombiesController({
         }
         updateWorldSigns(true);
         updatePrompt(w, pl);
+        drawRadar(w, pl);
+
+        // Per-map Zombies high-score tracking
+        if (w && pl) {
+          const nowMs = performance.now();
+          if (w.phase !== "lost") {
+            runRecordedOver = false;
+            if (nowMs - lastRecordSaveAt > 1200) {
+              lastRecordSaveAt = nowMs;
+              recordZombiesProgress(s.game, {
+                wave: w.wave || 1, kills: pl.kills || 0, points: Math.floor(pl.points || 0), finished: false,
+              });
+            }
+          }
+        }
+
         const overrunEl = el("zombieOverrun");
         if (overrunEl) {
           if (w?.phase === "lost") {
-            el("zoWave").textContent = String(w.wave || 1);
-            el("zoKills").textContent = String(pl?.kills || 0);
-            el("zoPts").textContent = String(Math.floor(pl?.points || 0));
+            const wave = w.wave || 1, kills = pl?.kills || 0, pts = Math.floor(pl?.points || 0);
+            el("zoWave").textContent = String(wave);
+            el("zoKills").textContent = String(kills);
+            el("zoPts").textContent = String(pts);
+            if (!runRecordedOver) {
+              runRecordedOver = true;
+              const { rec, isNewBest } = recordZombiesProgress(s.game, { wave, kills, points: pts, finished: true });
+              const nbEl = el("zoNewBest");
+              if (nbEl) nbEl.style.display = isNewBest ? "inline-block" : "none";
+              const bestLine = el("zoBestLine");
+              if (bestLine) bestLine.textContent = `Best on Map: Wave ${rec.bestWave} · ${rec.bestKills} Kills · ${rec.bestPoints.toLocaleString()} PTS`;
+              onRecordsUpdated?.();
+            } else {
+              const all = loadZombiesRecords();
+              const rec = all[s.game] || all[2];
+              const bestLine = el("zoBestLine");
+              if (bestLine && rec) bestLine.textContent = `Best on Map: Wave ${rec.bestWave} · ${rec.bestKills} Kills · ${rec.bestPoints.toLocaleString()} PTS`;
+            }
             overrunEl.classList.add("open");
           } else {
             overrunEl.classList.remove("open");
@@ -368,9 +541,11 @@ export function createZombiesController({
       }
     } else {
       hurtIntensity = 0;
+      runRecordedOver = false;
       el("hitmarker")?.classList.remove("hit", "kill");
       el("zombiePrompt")?.classList.remove("open");
       el("zombieOverrun")?.classList.remove("open");
+      el("zombieRadarWrap")?.classList.remove("open");
       updateWorldSigns(false);
       if (zHudEl && zHudEl.classList.contains("open")) {
         zHudEl.classList.remove("open");

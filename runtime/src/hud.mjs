@@ -4,6 +4,10 @@
  */
 import { MAP_VIEWS, MAP_LANDMARKS, ZOMBIE_MAPS } from "./camera.mjs";
 import { WEAPONS } from "./weapons.mjs";
+import {
+  DEFAULT_SETTINGS, loadSettings, saveSettings, applySettingsToState,
+  loadZombiesRecords, clearZombiesRecords, ZOMBIE_MAP_NAMES,
+} from "./settings.mjs";
 
 export const el = id => document.getElementById(id);
 export const fmt = n => n >= 1e6 ? (n / 1e6).toFixed(2) + " M" : n >= 1e3 ? (n / 1e3).toFixed(1) + " k" : String(n | 0);
@@ -35,6 +39,16 @@ export function createHudController() {
     el("btnHeli").style.display = id === 2 ? "" : "none";
   }
 
+  function renderRecordsTable() {
+    const tbody = el("recordsBody");
+    if (!tbody) return;
+    const recs = loadZombiesRecords();
+    tbody.innerHTML = Object.entries(ZOMBIE_MAP_NAMES).map(([id, name]) => {
+      const r = recs[id] || { bestWave: 0, bestKills: 0, bestPoints: 0, runs: 0 };
+      return `<tr><td class="m">${name}</td><td class="n">${r.bestWave || "–"}</td><td class="n">${r.bestKills || "–"}</td><td class="n">${r.bestPoints ? r.bestPoints.toLocaleString() : "–"}</td><td class="n">${r.runs || 0}</td></tr>`;
+    }).join("");
+  }
+
   function bindControls({
     s, canvas, device, res, entitiesByComp, changedByComp,
     gpuWriter, camCtrl, weapCtrl, outbreakEnterMod,
@@ -42,6 +56,32 @@ export function createHudController() {
   }) {
     const { camState, buildCamera, aimRaycast } = camCtrl;
     const { selectWeapon, cycleVariant, fireTool } = weapCtrl;
+
+    let settings = loadSettings();
+    applySettingsToState(settings, { camState, s, el });
+    renderRecordsTable();
+
+    function updateSetting(patch) {
+      settings = { ...settings, ...patch };
+      saveSettings(settings);
+      applySettingsToState(settings, { camState, s, el });
+    }
+
+    function setPaused(open) {
+      const modal = el("pauseModal");
+      if (!modal) return;
+      modal.classList.toggle("open", open);
+      camState.paused = !!open;
+      if (open) {
+        camState.keys.clear();
+        camState.mouseDownL = false;
+        camState.mouseDownR = false;
+        camState.dragging = false;
+        el("actionsMenu")?.classList.remove("open");
+        if (document.pointerLockElement === canvas) document.exitPointerLock?.();
+        renderRecordsTable();
+      }
+    }
 
     function switchMap(gameId, zombiesOverride = null) {
       const id = Number(gameId) || 2;
@@ -114,19 +154,62 @@ export function createHudController() {
       if (camState.zombies && !camState.night) el("btnNight").click();
       switchMap(targetMap, camState.zombies);
     });
-    el("btnShadows").addEventListener("click", () => {
-      camState.shadows = !camState.shadows;
-      el("btnShadows").classList.toggle("on", camState.shadows);
+    el("btnActions")?.addEventListener("click", e => {
+      e.stopPropagation();
+      const menu = el("actionsMenu");
+      if (!menu) return;
+      const open = menu.classList.toggle("open");
+      el("btnActions").classList.toggle("on", open);
+    });
+    window.addEventListener("click", e => {
+      const menu = el("actionsMenu");
+      if (menu?.classList.contains("open") && !menu.contains(e.target) && e.target !== el("btnActions")) {
+        menu.classList.remove("open");
+        el("btnActions")?.classList.remove("on");
+      }
+    });
+    el("btnMenu")?.addEventListener("click", () => setPaused(!camState.paused));
+    el("btnResumeGame")?.addEventListener("click", () => setPaused(false));
+    el("pauseModal")?.addEventListener("click", e => {
+      if (e.target === el("pauseModal")) setPaused(false);
+    });
+
+    const tabs = [["tabSettings", "paneSettings"], ["tabControls", "paneControls"], ["tabRecords", "paneRecords"]];
+    for (const [tid, pid] of tabs) {
+      el(tid)?.addEventListener("click", () => {
+        for (const [t, p] of tabs) {
+          el(t)?.classList.toggle("active", t === tid);
+          el(p)?.classList.toggle("active", p === pid);
+        }
+        if (tid === "tabRecords") renderRecordsTable();
+      });
+    }
+
+    el("setFov")?.addEventListener("input", e => updateSetting({ fovDeg: Number(e.target.value) }));
+    el("setSens")?.addEventListener("input", e => updateSetting({ sensitivity: Number(e.target.value) }));
+    el("btnInvertY")?.addEventListener("click", () => updateSetting({ invertY: !settings.invertY }));
+    el("btnShowHint")?.addEventListener("click", () => updateSetting({ showHint: !settings.showHint }));
+    el("btnMenuLoadGlb")?.addEventListener("click", () => el("glbFileInput")?.click());
+    el("btnResetSettings")?.addEventListener("click", () => {
+      updateSetting({ ...DEFAULT_SETTINGS });
+      showToast("Settings reset to defaults");
+    });
+    el("btnClearRecords")?.addEventListener("click", () => {
+      clearZombiesRecords();
+      renderRecordsTable();
+      showToast("Zombies records cleared");
+    });
+
+    el("btnShadows")?.addEventListener("click", () => {
+      updateSetting({ shadows: !settings.shadows });
     });
     el("btnBloom")?.addEventListener("click", () => {
-      camState.bloom = !camState.bloom;
-      el("btnBloom").classList.toggle("on", camState.bloom);
-      showToast(camState.bloom ? "HDR Bloom ON" : "HDR Bloom OFF");
+      updateSetting({ bloom: !settings.bloom });
+      showToast(settings.bloom ? "HDR Bloom ON" : "HDR Bloom OFF");
     });
-    el("btnGlbCars").addEventListener("click", () => {
-      camState.glbCars = !camState.glbCars;
-      el("btnGlbCars").classList.toggle("on", camState.glbCars);
-      showToast(camState.glbCars ? "HD GLB Cars ON (drop any .glb onto canvas!)" : "HD GLB Cars OFF (voxel cars)");
+    el("btnGlbCars")?.addEventListener("click", () => {
+      updateSetting({ glbCars: !settings.glbCars });
+      showToast(settings.glbCars ? "HD GLB Cars ON (drop any .glb onto canvas!)" : "HD GLB Cars OFF (voxel cars)");
     });
     el("btnLoadGlb").addEventListener("click", () => el("glbFileInput")?.click());
     el("btnMode").addEventListener("click", () => {
@@ -228,11 +311,8 @@ export function createHudController() {
         showToast("Orbital Bombardment Locked!");
       }
     });
-    el("btnAudio").addEventListener("click", () => {
-      camState.soundOn = !camState.soundOn;
-      s.quiet = !camState.soundOn;
-      el("btnAudio").textContent = camState.soundOn ? "Audio" : "Muted";
-      el("btnAudio").classList.toggle("on", camState.soundOn);
+    el("btnAudio")?.addEventListener("click", () => {
+      updateSetting({ soundOn: !settings.soundOn });
     });
     el("btnInspector").addEventListener("click", () => el("drawer").classList.toggle("open"));
     el("btnCloseDrawer").addEventListener("click", () => el("drawer").classList.remove("open"));
@@ -262,6 +342,7 @@ export function createHudController() {
     });
 
     canvas.addEventListener("mousedown", e => {
+      if (camState.paused) return;
       if (e.button === 1) {
         e.preventDefault();
         const cam = buildCamera();
@@ -302,18 +383,22 @@ export function createHudController() {
       else camState.mouseDownL = false;
     });
     window.addEventListener("mousemove", e => {
+      if (camState.paused) return;
+      const sens = camState.sensitivity || 1.0;
+      const ySign = camState.invertY ? -1 : 1;
       if (document.pointerLockElement === canvas) {
-        camState.yaw -= (e.movementX || 0) * 0.0024;
-        camState.pitch = Math.max(-1.48, Math.min(1.48, camState.pitch - (e.movementY || 0) * 0.0024));
+        camState.yaw -= (e.movementX || 0) * 0.0024 * sens;
+        camState.pitch = Math.max(-1.48, Math.min(1.48, camState.pitch - (e.movementY || 0) * 0.0024 * sens * ySign));
         return;
       }
       if (!camState.dragging) return;
       const dx = e.clientX - camState.lastX, dy = e.clientY - camState.lastY;
       camState.lastX = e.clientX; camState.lastY = e.clientY;
-      camState.yaw -= dx * 0.005;
-      camState.pitch = Math.max(-1.48, Math.min(1.48, camState.pitch - dy * 0.005));
+      camState.yaw -= dx * 0.005 * sens;
+      camState.pitch = Math.max(-1.48, Math.min(1.48, camState.pitch - dy * 0.005 * sens * ySign));
     });
     canvas.addEventListener("wheel", e => {
+      if (camState.paused) return;
       e.preventDefault();
       const cam = buildCamera();
       const step = -Math.sign(e.deltaY) * 6;
@@ -321,6 +406,14 @@ export function createHudController() {
     }, { passive: false });
 
     window.addEventListener("keydown", e => {
+      if (e.code === "Escape") {
+        if (!el("zombieOverrun")?.classList.contains("open")) {
+          e.preventDefault();
+          setPaused(!camState.paused);
+        }
+        return;
+      }
+      if (camState.paused) return;
       if (e.target && (e.target.tagName === "SELECT" || e.target.tagName === "INPUT")) return;
       camState.keys.add(e.code);
       const wIdx = WEAPONS.findIndex(w => w.code === e.code);
@@ -418,5 +511,6 @@ export function createHudController() {
     bindControls,
     updateStats,
     renderInspector,
+    renderRecordsTable,
   };
 }

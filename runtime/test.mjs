@@ -123,5 +123,32 @@ for (const f of fs.readdirSync(modelsDir).filter(x => x.endsWith(".glb"))) {
   }
 }
 
+console.log("\n4. Testing settings & Zombies leaderboard persistence...");
+try {
+  const mem = new Map();
+  globalThis.localStorage = {
+    getItem: k => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v)),
+  };
+  const { DEFAULT_SETTINGS, loadSettings, saveSettings, loadZombiesRecords, recordZombiesProgress, clearZombiesRecords } = await import("./src/settings.mjs");
+  saveSettings({ ...DEFAULT_SETTINGS, fovDeg: 85, bloom: false });
+  const loaded = loadSettings();
+  if (loaded.fovDeg === 85 && loaded.bloom === false && loaded.shadows === true) {
+    ok("settings save/load roundtrip");
+  } else {
+    err("settings roundtrip mismatch");
+  }
+  clearZombiesRecords();
+  const res1 = recordZombiesProgress(2, { wave: 7, kills: 42, points: 3250, finished: true });
+  const all = loadZombiesRecords();
+  if (res1.isNewBest && all[2].bestWave === 7 && all[2].bestKills === 42 && all[2].runs === 1) {
+    ok("Zombies leaderboard recordZombiesProgress");
+  } else {
+    err("Zombies leaderboard mismatch");
+  }
+} catch (e) {
+  err(`settings.mjs test: ${e.message}`);
+}
+
 console.log(`\nSummary: ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

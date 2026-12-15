@@ -49,4 +49,5 @@ A fully offline WebGPU build of **Aftershock**, featuring all 6 maps, 13 demolit
 ## Version History
 
 - **`v1.0.0`** (tag `v1.0.0`, branch `v1`) — Initial working offline Aftershock WebGPU build.
-- **`v2.0.0`** (tag `v2.0.0`, branch `main`) — Modular `runtime/src/` split, `runtime/test.mjs`, clean voxel-car suppression under HD GLB cars, GLB shadows & dynamic headlights/brake lights, `rgba16float` HDR bloom & hurt-wash post-processing, `512x512x8` mipmapped anisotropic PBR, Meridian skyline & distance haze, and Zombies hounds/3D signs/`[E]` prompts/hitmarkers/Overrun UI.
+- **`v2.0.0`** (tag `v2.0.0`) — Modular `runtime/src/` split, `runtime/test.mjs`, clean voxel-car suppression under HD GLB cars, GLB shadows & dynamic headlights/brake lights, `rgba16float` HDR bloom & hurt-wash post-processing, `512x512x8` mipmapped anisotropic PBR, Meridian skyline & distance haze, and Zombies hounds/3D signs/`[E]` prompts/hitmarkers/Overrun UI.
+- **`v3.0.0`** (tag `v3.0.0`, branch `main`) — Clean single-row top HUD + `Actions ▾` dropdown, `ESC` Pause/Settings/Controls/Records modal (`localStorage` persistence for FOV, mouse sensitivity, Invert Y, shadows, bloom, HD cars, audio, hint), live heading-up circular **Zombies Radar**, safe `#worldSigns` viewport clamping, and **Per-Map Zombies High-Score Leaderboard**.

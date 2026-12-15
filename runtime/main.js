@@ -243,7 +243,9 @@ async function boot() {
 
     const zombiesCtrl = createZombiesController({
       device, res, sceneFormat, depthFormat, prelude, resourcesSet,
-      outbreakEnterMod, mapModuleBuffers: gpuWriter.mapModuleBuffers, entitiesByComp, say, srcBase: srcUrl, s, camCtrl, el, nextSeed,
+      outbreakEnterMod, mapModuleBuffers: gpuWriter.mapModuleBuffers, entitiesByComp,
+      say, srcBase: srcUrl, s, camCtrl, el, nextSeed,
+      onRecordsUpdated: () => hud.renderRecordsTable?.(),
     });
     if (initialZombies) zombiesCtrl.ensureZombiesPipeline();
 
@@ -296,7 +298,7 @@ async function boot() {
 
       camCtrl.stepMovement({ now, rawDt, dt, s, nextSeed });
       const { cam, sunDir, nb } = camCtrl.syncGlobalsAndAtmosphere({ rawDt, res, device, s, lensThing });
-      weapCtrl.stepContinuousAndHold({ now, dt, cam });
+      if (!camState.paused) weapCtrl.stepContinuousAndHold({ now, dt, cam });
 
       safeStep("stage.step", () => stageMod?.step?.(stageThing, dt));
       safeStep("ordnance.step", () => mod("ordnance")?.step?.(ordnanceThing, dt));

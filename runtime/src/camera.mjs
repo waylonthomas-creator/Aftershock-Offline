@@ -62,6 +62,9 @@ export function createCameraController({ canvas, initialMapId, initialZombies, s
     yaw: initPreset.yaw,
     pitch: initPreset.pitch,
     fov: 1.05,
+    sensitivity: 1.0,
+    invertY: false,
+    paused: false,
     fly: !initialZombies,
     night: initialZombies,
     nightBlend: initialZombies ? 1 : 0,
@@ -150,6 +153,7 @@ export function createCameraController({ canvas, initialMapId, initialZombies, s
   let heliSendAt = 0;
 
   function stepMovement({ now, rawDt, dt, s, nextSeed }) {
+    if (camState.paused) return;
     const cam0 = buildCamera();
     const shift = camState.keys.has("ShiftLeft") || camState.keys.has("ShiftRight");
     const myCar = s.status?.road?.vehicles?.find(v => v.owner === s.owner);

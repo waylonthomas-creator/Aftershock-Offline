@@ -31,8 +31,9 @@ aftershock/
 │       ├── camera.mjs       # Map views, landmarks, fly/walk/vehicle movement & raycast
 │       ├── weapons.mjs      # 13 sandbox tools, 6 launcher variants, 8 build materials
 │       ├── scenery.mjs      # seaway terrain/harbor & map-specific scenery pipelines
-│       ├── zombies.mjs      # Outbreak actors, canine hounds, 3D signs, [E] prompts, hitmarkers, Overrun UI
-│       └── hud.mjs          # HUD wiring, map switcher, GLB drop/picker, Bloom toggle, Inspector
+│       ├── zombies.mjs      # Outbreak actors, canine hounds, radar, 3D signs, [E] prompts, Overrun UI
+│       ├── settings.mjs     # localStorage settings (FOV/sens/toggles) & per-map Zombies leaderboard
+│       └── hud.mjs          # Single-row HUD, Actions dropdown, ESC Pause/Settings modal, Inspector
 ├── README.md                # Quick-start guide, controls, and version overview (v1.0.0 & v2.0.0)
 └── HOW_IT_WORKS.md          # This technical architecture guide
 ```
@@ -124,5 +125,6 @@ Available on **Meridian**, **Capsize**, and **Sweet Hollow** (via the `Sandbox /
   ```
   Verifies ES module syntax, `world.yml` loading, composition of all 53 core + 4 Zombies WGSL shaders, and parsing of all `.glb` car models.
 - **Versions:**
-  - `v1.0.0` (tag `v1.0.0`, branch `v1`): Initial working offline WebGPU build.
-  - `v2.0.0` (tag `v2.0.0`, branch `main`): Modular `runtime/src/` architecture, `test.mjs`, voxel-car suppression under GLB cars, GLB shadows & headlights, HDR bloom post-processing, `512x512` mipmapped PBR, Meridian skyline lighting, and complete Zombies UX.
+  - **`v1.0.0`** (tag `v1.0.0`, branch `v1`): Initial working offline WebGPU build.
+  - **`v2.0.0`** (tag `v2.0.0`): Modular `runtime/src/` architecture, `test.mjs`, voxel-car suppression under GLB cars, GLB shadows & headlights, HDR bloom post-processing, `512x512` mipmapped PBR, Meridian skyline lighting, and complete Zombies UX.
+  - **`v3.0.0`** (tag `v3.0.0`, branch `main`): Single-row HUD + `Actions ▾` dropdown, `ESC` Pause/Settings/Controls/Records modal (`runtime/src/settings.mjs`), live heading-up circular **Zombies Radar**, safe `#worldSigns` clamping, and per-map Zombies High-Score Leaderboard.
