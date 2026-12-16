@@ -203,6 +203,19 @@ try {
   } else {
     err("draw.mjs STORAGE_SIZES missing full cityFxHull / skinTable / cityLights allocation");
   }
+  let written = null;
+  const fakeDev = { queue: { writeBuffer: (_buf, _off, data) => { written = new Float32Array(data.buffer.slice(0)); } } };
+  const validCnt = drawMod.uploadDynLights(fakeDev, { dynLights: {} }, {
+    lights: [
+      { pos: [NaN, 1, 2], radius: 22, color: [1, 0.5, 0.1], intensity: 3 },
+      { pos: [1, 2, 3], radius: 22, color: [1, 0.5, 0.1], intensity: 3 },
+    ],
+  });
+  if (validCnt === 1 && written && written[0] === 1 && written[4] === 1) {
+    ok("uploadDynLights filters NaN/invalid lights");
+  } else {
+    err("uploadDynLights failed to filter NaN light");
+  }
 } catch (e) {
   err(`skin pipeline check: ${e.message}`);
 }

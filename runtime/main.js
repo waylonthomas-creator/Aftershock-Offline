@@ -429,11 +429,13 @@ async function boot() {
       const burners = s.status?.burners;
       if (burners?.length && activeLights.length < 18) {
         const tNow = globalThis.time.now;
-        for (let i = 0; i < burners.length && activeLights.length < 18; i += 4) {
+        for (let i = 0; i < burners.length && activeLights.length < 18; i += 6) {
           const bx = burners[i], by = burners[i + 1], bz = burners[i + 2];
-          if (bx == null) break;
+          if (!Number.isFinite(bx + by + bz)) continue;
+          const dx = bx - cam.at[0], dy = by - cam.at[1], dz = bz - cam.at[2];
+          if (dx * dx + dy * dy + dz * dz > 90 * 90) continue;
           activeLights.push({
-            pos: [bx, (by || 0) + 0.6, bz],
+            pos: [bx, by + 0.6, bz],
             radius: 22,
             color: [1.0, 0.48, 0.14],
             intensity: 3.6 + 0.8 * Math.sin(tNow * 17 + i),

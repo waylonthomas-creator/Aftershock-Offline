@@ -1536,23 +1536,37 @@ export function uploadPostParams(device, postState, { bloom = 1, vignette = 1, h
 export function uploadDynLights(device, buffers, { lights = [], reflectionsOn = true, dynLightsOn = true, wetness = 0 }) {
   if (!buffers?.dynLights) return;
   const f = new Float32Array(292);
-  const cnt = Math.min(24, lights.length);
-  f[0] = cnt;
-  f[1] = reflectionsOn ? 1.0 : 0.0;
-  f[2] = dynLightsOn ? 1.0 : 0.0;
-  f[3] = Math.max(0, Math.min(1, wetness));
-  for (let i = 0; i < cnt; i++) {
+  let cnt = 0;
+  for (let i = 0; i < lights.length && cnt < 24; i++) {
     const L = lights[i];
-    const base = 4 + i * 12;
-    f[base + 0] = L.pos[0]; f[base + 1] = L.pos[1]; f[base + 2] = L.pos[2]; f[base + 3] = L.radius || 16;
-    f[base + 4] = L.color[0]; f[base + 5] = L.color[1]; f[base + 6] = L.color[2]; f[base + 7] = L.intensity ?? 1.0;
-    if (L.dir) {
-      f[base + 8] = L.dir[0]; f[base + 9] = L.dir[1]; f[base + 10] = L.dir[2]; f[base + 11] = L.coneCos ?? 0.75;
+    if (!L || !L.pos || !L.color) continue;
+    const px = L.pos[0], py = L.pos[1], pz = L.pos[2];
+    const rad = L.radius || 16;
+    const cr = L.color[0], cg = L.color[1], cb = L.color[2];
+    const inten = L.intensity ?? 1.0;
+    if (!Number.isFinite(px + py + pz + rad + cr + cg + cb + inten) || rad <= 0.1 || inten <= 0) continue;
+    const base = 4 + cnt * 12;
+    f[base + 0] = px; f[base + 1] = py; f[base + 2] = pz; f[base + 3] = rad;
+    f[base + 4] = cr; f[base + 5] = cg; f[base + 6] = cb; f[base + 7] = inten;
+    if (L.dir && Number.isFinite(L.dir[0] + L.dir[1] + L.dir[2])) {
+      const dl = Math.hypot(L.dir[0], L.dir[1], L.dir[2]);
+      if (dl > 1e-4) {
+        f[base + 8] = L.dir[0] / dl; f[base + 9] = L.dir[1] / dl; f[base + 10] = L.dir[2] / dl;
+        f[base + 11] = Number.isFinite(L.coneCos) ? L.coneCos : 0.75;
+      } else {
+        f[base + 11] = -1.0;
+      }
     } else {
       f[base + 11] = -1.0;
     }
+    cnt++;
   }
+  f[0] = cnt;
+  f[1] = reflectionsOn ? 1.0 : 0.0;
+  f[2] = dynLightsOn ? 1.0 : 0.0;
+  f[3] = Number.isFinite(wetness) ? Math.max(0, Math.min(1, wetness)) : 0;
   device.queue.writeBuffer(buffers.dynLights, 0, f);
+  return cnt;
 }
 
 const CUBE_FACES = [
@@ -2012,15 +2026,18 @@ fn skinFirelight(p: vec3f, n: vec3f) -> vec3f {
     let toL = L.posRadius.xyz - p;
     let d = length(toL);
     let r = max(0.5, L.posRadius.w);
-    if (d >= r) { continue; }
+    if (!(d < r)) { continue; }
     let ldir = toL / max(d, 0.001);
     let nd = max(0.20, dot(n, ldir));
     let fall = clamp(1.0 - d / r, 0.0, 1.0);
     let att = (fall * fall) / (1.0 + 0.010 * d * d);
     var spot = 1.0;
     if (L.dirCone.w > -0.5) {
-      let c = dot(-ldir, normalize(L.dirCone.xyz));
-      spot = smoothstep(L.dirCone.w, min(0.999, L.dirCone.w + 0.18), c);
+      let dl = length(L.dirCone.xyz);
+      if (dl > 1e-4) {
+        let c = dot(-ldir, L.dirCone.xyz / dl);
+        spot = smoothstep(L.dirCone.w, min(0.999, L.dirCone.w + 0.18), c);
+      }
     }
     acc += L.colorInt.rgb * L.colorInt.w * att * spot * nd;
   }
@@ -2043,7 +2060,7 @@ fn skinLocalLighting(p: vec3f, n: vec3f, night: f32) -> vec3f {
     let r2 = dot(v, v);
     let blue = lamp.w < 0.0;
     let range = select(19.36, 35.7, blue);
-    if (r2 > range) { continue; }
+    if (!(r2 < range)) { continue; }
     let incidence = dot(n, v * inverseSqrt(0.0001 + r2));
     let toward = mix(0.15, 1.0, max(0.0, incidence));
     let shell = 1.0 - smoothstep(range * 0.312, range, r2);

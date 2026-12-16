@@ -349,13 +349,16 @@ fn fs_car(i: Vout) -> @location(0) vec4f {
       let L = dynLights.lights[idx];
       let toL = L.posRadius.xyz - i.world;
       let d = length(toL);
-      if (d >= L.posRadius.w) { continue; }
+      if (!(d < L.posRadius.w)) { continue; }
       let ld = toL / max(d, 0.001);
       let fall = clamp(1.0 - d / L.posRadius.w, 0.0, 1.0);
       let att = (fall * fall) / (1.0 + 0.010 * d * d);
       var spot = 1.0;
       if (L.dirCone.w > -0.5) {
-        spot = smoothstep(L.dirCone.w, min(0.999, L.dirCone.w + 0.18), dot(-ld, normalize(L.dirCone.xyz)));
+        let dl = length(L.dirCone.xyz);
+        if (dl > 1e-4) {
+          spot = smoothstep(L.dirCone.w, min(0.999, L.dirCone.w + 0.18), dot(-ld, L.dirCone.xyz / dl));
+        }
       }
       dyn += L.colorInt.rgb * L.colorInt.w * att * spot * max(0.15, dot(n, ld));
     }

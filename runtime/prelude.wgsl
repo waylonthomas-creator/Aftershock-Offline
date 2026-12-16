@@ -439,7 +439,7 @@ fn localLighting(p: vec3f, n: vec3f) -> vec3f {
     let r2 = dot(v, v);
     let blue = lamp.w < 0.0;
     let range = select(19.36, 35.7, blue);
-    if (r2 > range) { continue; }
+    if (!(r2 < range)) { continue; }
     let incidence = dot(n, v * inverseSqrt(0.0001 + r2));
     let toward = mix(0.15, 1.0, max(0.0, incidence));
     let shell = 1.0 - smoothstep(range * 0.312, range, r2);
@@ -777,15 +777,18 @@ fn firelight(p: vec3f, n: vec3f) -> vec3f {
     let toL = L.posRadius.xyz - p;
     let d = length(toL);
     let r = max(0.5, L.posRadius.w);
-    if (d >= r) { continue; }
+    if (!(d < r)) { continue; }
     let ldir = toL / max(d, 0.001);
     let nd = max(0.20, dot(n, ldir));
     let fall = clamp(1.0 - d / r, 0.0, 1.0);
     let att = (fall * fall) / (1.0 + 0.010 * d * d);
     var spot = 1.0;
     if (L.dirCone.w > -0.5) {
-      let c = dot(-ldir, normalize(L.dirCone.xyz));
-      spot = smoothstep(L.dirCone.w, min(0.999, L.dirCone.w + 0.18), c);
+      let dl = length(L.dirCone.xyz);
+      if (dl > 1e-4) {
+        let c = dot(-ldir, L.dirCone.xyz / dl);
+        spot = smoothstep(L.dirCone.w, min(0.999, L.dirCone.w + 0.18), c);
+      }
     }
     acc += L.colorInt.rgb * L.colorInt.w * att * spot * nd;
   }
