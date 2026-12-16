@@ -373,8 +373,8 @@ async function boot() {
       updateStats({ cam, aim, counts: c, s, burstsThing, ordnanceThing, fpsVal });
 
       cam.tideAge = s.game === 4 ? (s.status?.tide?.age ?? -1) : -1;
-      const sunCenter = [cam.at[0] + cam.forward[0] * 55, 0, cam.at[2] + cam.forward[2] * 55];
-      uploadCamera(device, res.buffers, cam, { right: cam.right, up: cam.up, forward: cam.forward, aperture: 0.02 }, { sunDir, center: sunCenter, radius: 165 });
+      const sunCenter = [cam.at[0] + cam.forward[0] * 42, 0, cam.at[2] + cam.forward[2] * 42];
+      uploadCamera(device, res.buffers, cam, { right: cam.right, up: cam.up, forward: cam.forward, aperture: 0.02 }, { sunDir, center: sunCenter, radius: 105 });
 
       // Smooth rain puddle wetness ramp + collect up to 24 live dynamic lights
       const wetTarget = camState.storm ? 1.0 : 0.0;
@@ -382,34 +382,65 @@ async function boot() {
       camState.rainWetness += (wetTarget - camState.rainWetness) * Math.min(1, rawDt * wetRate * 2.0);
       const activeLights = [];
       if (camState.flashlight) {
-        activeLights.push({ pos: cam.at, radius: 44, color: [1.0, 0.96, 0.88], intensity: 3.6, dir: cam.forward, coneCos: 0.86 });
+        activeLights.push({ pos: cam.at, radius: 58, color: [1.0, 0.96, 0.88], intensity: 6.5, dir: cam.forward, coneCos: 0.84 });
       }
       if (s.zombies && s.outbreak) {
         const pl = s.outbreak.players?.find(q => q.id === s.outbreak.localId);
         if (pl && pl.shotAt != null && (s.outbreak.time - pl.shotAt) >= 0 && (s.outbreak.time - pl.shotAt) < 0.09) {
-          activeLights.push({ pos: [cam.at[0] + cam.forward[0] * 0.8, cam.at[1] - 0.1, cam.at[2] + cam.forward[2] * 0.8], radius: 18, color: [1.0, 0.72, 0.34], intensity: 4.5 });
+          activeLights.push({ pos: [cam.at[0] + cam.forward[0] * 0.8, cam.at[1] - 0.1, cam.at[2] + cam.forward[2] * 0.8], radius: 22, color: [1.0, 0.72, 0.34], intensity: 6.5 });
         }
       }
       const fl = mod("bursts")?.buffers?.flashes;
       if (fl) {
-        for (let j = 0; j < 26 && activeLights.length < 18; j++) {
-          const o = j * 4;
-          const rad = fl[o + 3], pwr = fl[o + 4];
-          if (rad > 0.5 && pwr > 0.05) {
-            activeLights.push({ pos: [fl[o], fl[o + 1], fl[o + 2]], radius: Math.min(36, rad * 3.2), color: [1.0, 0.55, 0.16], intensity: Math.min(6.0, pwr * 1.4) });
+        const flashCnt = Math.min(8, fl[0] | 0);
+        for (let j = 0; j < flashCnt && activeLights.length < 16; j++) {
+          const q = 4 + j * 8;
+          const rad = fl[q + 3], pwr = fl[q + 4], cold = fl[q + 5] > 0.5;
+          if (rad > 0.2 && pwr > 0.02) {
+            activeLights.push({
+              pos: [fl[q], fl[q + 1], fl[q + 2]],
+              radius: Math.min(48, Math.max(12, rad * 3.0)),
+              color: cold ? [0.55, 0.82, 1.0] : [1.0, 0.58, 0.18],
+              intensity: Math.min(10.0, pwr * 2.2),
+            });
+          }
+        }
+        for (const b of [1792, 1800]) {
+          if (activeLights.length >= 18) break;
+          if (fl[b + 3] > 0.5 && fl[b + 4] > 0.05) {
+            activeLights.push({
+              pos: [fl[b], fl[b + 1], fl[b + 2]],
+              radius: 28,
+              color: [1.0, 0.48, 0.12],
+              intensity: Math.min(7.5, fl[b + 4] * 1.8),
+            });
           }
         }
       }
-      if ((camState.nightBlend > 0.2 || camState.stormBlend > 0.4) && s.status?.road?.vehicles?.length) {
+      const burners = s.status?.burners;
+      if (burners?.length && activeLights.length < 18) {
+        const tNow = globalThis.time.now;
+        for (let i = 0; i < burners.length && activeLights.length < 18; i += 4) {
+          const bx = burners[i], by = burners[i + 1], bz = burners[i + 2];
+          if (bx == null) break;
+          activeLights.push({
+            pos: [bx, (by || 0) + 0.6, bz],
+            radius: 22,
+            color: [1.0, 0.48, 0.14],
+            intensity: 3.6 + 0.8 * Math.sin(tNow * 17 + i),
+          });
+        }
+      }
+      if ((camState.nightBlend > 0.15 || camState.stormBlend > 0.3 || camState.sunTime > 0.78 || camState.sunTime < 0.18) && s.status?.road?.vehicles?.length) {
         const brakesMask = s.status.road.brakes || 0;
         const vehs = s.status.road.vehicles;
         for (let i = 0; i < vehs.length && activeLights.length < 23; i++) {
           const v = vehs[i];
           const hl = Math.hypot(v.dx || 0, v.dz || 0) || 1;
           const fx = (v.dx || 0) / hl, fz = (v.dz || 1) / hl;
-          activeLights.push({ pos: [v.x + fx * 2.1, (v.y || 0.7) + 0.15, v.z + fz * 2.1], radius: 26, color: [1.0, 0.94, 0.82], intensity: 2.8, dir: [fx, -0.14, fz], coneCos: 0.72 });
+          activeLights.push({ pos: [v.x + fx * 2.1, (v.y || 0.7) + 0.15, v.z + fz * 2.1], radius: 34, color: [1.0, 0.94, 0.82], intensity: 4.8, dir: [fx, -0.14, fz], coneCos: 0.72 });
           if (activeLights.length < 24 && (brakesMask & (1 << i))) {
-            activeLights.push({ pos: [v.x - fx * 2.1, (v.y || 0.7) + 0.15, v.z - fz * 2.1], radius: 9, color: [1.0, 0.12, 0.08], intensity: 1.9 });
+            activeLights.push({ pos: [v.x - fx * 2.1, (v.y || 0.7) + 0.15, v.z - fz * 2.1], radius: 11, color: [1.0, 0.12, 0.08], intensity: 3.2 });
           }
         }
       }

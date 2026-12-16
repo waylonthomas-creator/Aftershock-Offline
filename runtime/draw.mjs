@@ -461,7 +461,7 @@ const STORAGE_SIZES = {
   surveyPosts:    256 * 1024,      // survey.js X-ray structural load columns
   cityFxWeather:  16384,           // weather.js sky/storm/outage uniforms
   stormFilaments: 65536,           // weather.js lightning bolts
-  cityLights:     256 * 1024,      // weather.js street/building lights
+  cityLights:     4 * 1024 * 1024, // 4 MB: weather.js 48x16x48x6 street/building lights grid
   beacon:         4096,            // rotor.js helicopter & police searchlight
   firingLamps:    4096,            // warning.js pulsing demolition beacons
   cityFxWire:     512 * 1024,      // cord.js exposed rebar & winch cables
@@ -1860,6 +1860,8 @@ struct DynLights { cfg: vec4f, lights: array<DynLight, 24> }
 @group(0) @binding(13) var patinaMap: texture_2d_array<f32>;
 @group(0) @binding(14) var reliefMap: texture_2d_array<f32>;
 @group(0) @binding(15) var repeatSampler: sampler;
+@group(0) @binding(16) var<storage, read> cityLights: array<vec4f>;
+@group(0) @binding(17) var<storage, read> cityFxWeather: array<vec4f>;
 
 const hullBook = 4096u;
 fn hullPage(slot: u32) -> u32 { return cityFxHull[slot >> 2u][slot & 3u]; }
@@ -1975,16 +1977,20 @@ fn skinAces(x: vec3f) -> vec3f {
   return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
 }
 fn skinSunlit(p: vec3f, n: vec3f) -> f32 {
-  let sc = eyeMatrix * vec4f(p + n * 0.16 + cityFxSun[0].xyz * 0.14, 1.0);
+  let sunDir = normalize(cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0));
+  let ndlRaw = max(0.0, dot(n, sunDir));
+  let bias = mix(0.11, 0.035, ndlRaw);
+  let sc = eyeMatrix * vec4f(p + n * bias + sunDir * 0.04, 1.0);
   let suv = vec2f(sc.x * 0.5 + 0.5, 0.5 - sc.y * 0.5);
   if (any(suv < vec2f(0.002)) || any(suv > vec2f(0.998)) || sc.z <= 0.0 || sc.z >= 1.0) { return 1.0; }
   let t = 1.0 / 2048.0;
   var vis = 0.0;
-  vis += textureSampleCompareLevel(cityFxDepth, shadowSampler, suv + vec2f(-t, -t), sc.z);
-  vis += textureSampleCompareLevel(cityFxDepth, shadowSampler, suv + vec2f( t, -t), sc.z);
-  vis += textureSampleCompareLevel(cityFxDepth, shadowSampler, suv + vec2f(-t,  t), sc.z);
-  vis += textureSampleCompareLevel(cityFxDepth, shadowSampler, suv + vec2f( t,  t), sc.z);
-  return vis * 0.25;
+  for (var oy = -1; oy <= 1; oy++) {
+    for (var ox = -1; ox <= 1; ox++) {
+      vis += textureSampleCompareLevel(cityFxDepth, shadowSampler, suv + vec2f(f32(ox), f32(oy)) * t, sc.z);
+    }
+  }
+  return vis / 9.0;
 }
 fn skinFirelight(p: vec3f, n: vec3f) -> vec3f {
   if (dynLights.cfg.z < 0.5) { return vec3f(0.0); }
@@ -1997,9 +2003,9 @@ fn skinFirelight(p: vec3f, n: vec3f) -> vec3f {
     let r = max(0.5, L.posRadius.w);
     if (d >= r) { continue; }
     let ldir = toL / max(d, 0.001);
-    let nd = max(0.16, dot(n, ldir));
+    let nd = max(0.20, dot(n, ldir));
     let fall = clamp(1.0 - d / r, 0.0, 1.0);
-    let att = (fall * fall) / (1.0 + 0.06 * d * d);
+    let att = (fall * fall) / (1.0 + 0.010 * d * d);
     var spot = 1.0;
     if (L.dirCone.w > -0.5) {
       let c = dot(-ldir, normalize(L.dirCone.xyz));
@@ -2008,6 +2014,33 @@ fn skinFirelight(p: vec3f, n: vec3f) -> vec3f {
     acc += L.colorInt.rgb * L.colorInt.w * att * spot * nd;
   }
   return acc;
+}
+fn skinLocalLighting(p: vec3f, n: vec3f, night: f32) -> vec3f {
+  if (dynLights.cfg.z < 0.5) { return vec3f(0.0); }
+  let origin = cityFxWeather[91].xyz;
+  let q = p - origin;
+  let st = (q.xz + clamp(q.xz, vec2f(-32.0), vec2f(32.0))) * 0.25;
+  let y = q.y * mix(0.5, 0.25, cityFxWeather[0].w);
+  let k = vec3i(floor(vec3f(st.x, y, st.y))) + vec3i(24, 0, 24);
+  if (any(k < vec3i(0)) || any(k >= vec3i(48, 16, 48))) { return vec3f(0.0); }
+  let base = u32(k.x + 48 * k.z + 2304 * k.y) * 6u;
+  var incoming = vec3f(0.0);
+  for (var j: u32 = 0u; j < 6u; j = j + 1u) {
+    let lamp = cityLights[base + j];
+    if (lamp.w == 0.0) { break; }
+    let v = lamp.xyz - p;
+    let r2 = dot(v, v);
+    let blue = lamp.w < 0.0;
+    let range = select(19.36, 35.7, blue);
+    if (r2 > range) { continue; }
+    let incidence = dot(n, v * inverseSqrt(0.0001 + r2));
+    let toward = mix(0.15, 1.0, max(0.0, incidence));
+    let shell = 1.0 - smoothstep(range * 0.312, range, r2);
+    let gain = abs(lamp.w) * toward * shell / (1.0 + r2 * 0.35);
+    let hue = select(vec3f(1.42, 0.79, 0.34), vec3f(0.78, 1.06, 1.28), blue);
+    incoming += gain * hue;
+  }
+  return mix(0.16, 1.45, night) * incoming;
 }
 
 @fragment fn fs_skin(o: VOut) -> @location(0) vec4f {
@@ -2128,10 +2161,13 @@ fn skinFirelight(p: vec3f, n: vec3f) -> vec3f {
   let shadow = select(1.0, skinSunlit(o.at, nGeo), ndl > 0.01);
 
   let skyUp = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-  let hemiDay = mix(vec3f(0.24, 0.22, 0.20), vec3f(0.46, 0.58, 0.76), skyUp);
-  let hemiNight = mix(vec3f(0.032, 0.042, 0.072), vec3f(0.075, 0.115, 0.20), skyUp);
-  let sunCol = mix(vec3f(1.55, 1.40, 1.18), vec3f(0.18, 0.26, 0.42), night);
-  let bounce = vec3f(0.12, 0.10, 0.08) * max(0.0, -dot(n, sunDir)) * (1.0 - night * 0.85);
+  let lowSun = (1.0 - smoothstep(0.14, 0.56, sunDir.y)) * (1.0 - night);
+  let hemiDay = mix(vec3f(0.11, 0.12, 0.16), vec3f(0.24, 0.34, 0.52), skyUp);
+  let hemiNight = mix(vec3f(0.024, 0.032, 0.058), vec3f(0.06, 0.095, 0.17), skyUp);
+  let daySun = mix(vec3f(2.10, 1.92, 1.62), vec3f(2.35, 1.38, 0.72), lowSun);
+  let sunCol = mix(daySun, vec3f(0.26, 0.36, 0.58), night);
+  let bounce = vec3f(0.09, 0.08, 0.07) * max(0.0, -dot(n, sunDir)) * (1.0 - night * 0.85);
+  let flashBoost = vec3f(0.55, 0.68, 0.92) * camera.service.z;
 
   let halfV = normalize(sunDir + viewDir);
   let ndh = max(0.0, dot(n, halfV));
@@ -2140,7 +2176,7 @@ fn skinFirelight(p: vec3f, n: vec3f) -> vec3f {
   let specD = a2 / (3.14159 * denom * denom);
   let f0 = mix(vec3f(0.04), col, metal);
   let fresnel = f0 + (1.0 - f0) * pow(1.0 - ndv, 5.0);
-  let directSpec = fresnel * specD * 0.35 * ndl * (0.15 + 0.85 * shadow) * sunCol;
+  let directSpec = fresnel * specD * 0.35 * ndl * (0.08 + 0.92 * shadow) * sunCol;
 
   var envRefl = vec3f(0.0);
   if (dynLights.cfg.y > 0.5) {
@@ -2149,10 +2185,10 @@ fn skinFirelight(p: vec3f, n: vec3f) -> vec3f {
       envRefl = cube * fresnel * (1.0 - rough * 0.78);
     }
   }
-  let dyn = skinFirelight(o.at, n);
+  let dyn = skinFirelight(o.at, n) + skinLocalLighting(o.at, n, night);
   let dynSpec = fresnel * dyn * (0.35 + (1.0 - rough) * 1.1);
 
-  let diffuse = col * (1.0 - metal * 0.85) * (mix(hemiDay, hemiNight, night) + bounce + sunCol * ndl * (0.16 + 0.84 * shadow) + dyn);
+  let diffuse = col * (1.0 - metal * 0.85) * (mix(hemiDay, hemiNight, night) + bounce + flashBoost + sunCol * ndl * (0.05 + 0.95 * shadow) + dyn);
   let lit = diffuse + directSpec + envRefl + dynSpec + emit;
 
   let fog = 1.0 - exp(-dist * 0.0019);
@@ -2180,6 +2216,8 @@ fn skinFirelight(p: vec3f, n: vec3f) -> vec3f {
       { binding: 13, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float", viewDimension: "2d-array" } },
       { binding: 14, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float", viewDimension: "2d-array" } },
       { binding: 15, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
+      { binding: 16, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "read-only-storage" } },
+      { binding: 17, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "read-only-storage" } },
     ],
   });
   const bg = device.createBindGroup({
@@ -2202,6 +2240,8 @@ fn skinFirelight(p: vec3f, n: vec3f) -> vec3f {
       { binding: 13, resource: resources.views[18] },
       { binding: 14, resource: resources.views[14] },
       { binding: 15, resource: resources.samplers[17] },
+      { binding: 16, resource: { buffer: resources.buffers.byName.get("cityLights") } },
+      { binding: 17, resource: { buffer: resources.buffers.byName.get("cityFxWeather") } },
     ],
   });
   const pipeline = device.createRenderPipeline({

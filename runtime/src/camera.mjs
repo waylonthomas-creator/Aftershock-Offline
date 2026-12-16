@@ -83,6 +83,8 @@ export function createCameraController({ canvas, initialMapId, initialZombies, s
     flashlight: false,
     rainWetness: 0,
     shadows: true,
+    sunTime: 0.28,
+    sunAuto: true,
     zombies: initialZombies,
     soundOn: true,
     keys: new Set(),
@@ -315,11 +317,21 @@ export function createCameraController({ canvas, initialMapId, initialZombies, s
       camState.flash = 0;
     }
     const nb = camState.nightBlend;
-    const sunDir = [
-      0.48 * (1 - nb) + -0.35 * nb,
-      0.78 * (1 - nb) +  0.65 * nb,
-      -0.38 * (1 - nb) + 0.55 * nb,
+    if (camState.sunAuto && !camState.night) {
+      camState.sunTime = (camState.sunTime + rawDt * 0.0045) % 1.0;
+    }
+    const elev = 0.24 + 0.62 * Math.sin(Math.PI * camState.sunTime);
+    const azim = -1.15 + camState.sunTime * 2.30;
+    const horiz = Math.sqrt(Math.max(0.05, 1 - elev * elev));
+    const daySun = [Math.sin(azim) * horiz, elev, -Math.cos(azim) * horiz];
+    const moonDir = [-0.42, 0.58, 0.69];
+    const rawSun = [
+      daySun[0] * (1 - nb) + moonDir[0] * nb,
+      daySun[1] * (1 - nb) + moonDir[1] * nb,
+      daySun[2] * (1 - nb) + moonDir[2] * nb,
     ];
+    const sLen = Math.hypot(rawSun[0], rawSun[1], rawSun[2]) || 1;
+    const sunDir = [rawSun[0] / sLen, rawSun[1] / sLen, rawSun[2] / sLen];
     device.queue.writeBuffer(res.buffers.byName.get("cityFxSun"), 0, new Float32Array([sunDir[0], sunDir[1], sunDir[2], 1.0]).buffer);
     return { cam, sunDir, nb };
   }

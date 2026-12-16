@@ -293,12 +293,19 @@ fn vs_car_shadow(v: Vin) -> @builtin(position) vec4f {
 }
 
 fn carShadow(wp: vec3f, n: vec3f) -> f32 {
-  let lp = eyeMatrix * vec4f(wp + n * 0.08, 1.0);
+  let lp = eyeMatrix * vec4f(wp + n * 0.05, 1.0);
   let ndc = lp.xyz / lp.w;
   let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
   let inB = uv.x > 0.01 && uv.x < 0.99 && uv.y > 0.01 && uv.y < 0.99 && ndc.z > 0.0 && ndc.z < 1.0;
-  let s = textureSampleCompare(shadowMap, shadowSamp, clamp(uv, vec2f(0.01), vec2f(0.99)), ndc.z - 0.0015);
-  return select(1.0, 0.35 + 0.65 * s, inB);
+  let cuv = clamp(uv, vec2f(0.01), vec2f(0.99));
+  let t = 1.0 / 2048.0;
+  let z = ndc.z - 0.0008;
+  var s = 0.0;
+  s += textureSampleCompare(shadowMap, shadowSamp, cuv + vec2f(-t, -t), z);
+  s += textureSampleCompare(shadowMap, shadowSamp, cuv + vec2f( t, -t), z);
+  s += textureSampleCompare(shadowMap, shadowSamp, cuv + vec2f(-t,  t), z);
+  s += textureSampleCompare(shadowMap, shadowSamp, cuv + vec2f( t,  t), z);
+  return select(1.0, 0.25 + 0.75 * (s * 0.25), inB);
 }
 
 @fragment
@@ -340,7 +347,7 @@ fn fs_car(i: Vout) -> @location(0) vec4f {
       if (d >= L.posRadius.w) { continue; }
       let ld = toL / max(d, 0.001);
       let fall = clamp(1.0 - d / L.posRadius.w, 0.0, 1.0);
-      let att = (fall * fall) / (1.0 + 0.06 * d * d);
+      let att = (fall * fall) / (1.0 + 0.010 * d * d);
       var spot = 1.0;
       if (L.dirCone.w > -0.5) {
         spot = smoothstep(L.dirCone.w, min(0.999, L.dirCone.w + 0.18), dot(-ld, normalize(L.dirCone.xyz)));

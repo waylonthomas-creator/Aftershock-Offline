@@ -349,16 +349,20 @@ fn fullscreen(index: u32) -> vec4f {
 // ---------------------------------------------------------------- dynamic sun, shadows, nightfall
 fn nightfall() -> f32 { return camera.service.x; }
 fn sunlit(p: vec3f, n: vec3f) -> f32 {
-  let sc = eyeMatrix * vec4f(p + n * 0.16 + cityFxSun[0].xyz * 0.14, 1.);
+  let sunDir = normalize(cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0));
+  let ndlRaw = max(0.0, dot(n, sunDir));
+  let bias = mix(0.11, 0.035, ndlRaw);
+  let sc = eyeMatrix * vec4f(p + n * bias + sunDir * 0.04, 1.);
   let suv = vec2f(sc.x * 0.5 + 0.5, 0.5 - sc.y * 0.5);
   if (any(suv < vec2f(0.002)) || any(suv > vec2f(0.998)) || sc.z <= 0.0 || sc.z >= 1.0) { return 1.0; }
   let t = 1.0 / 2048.0;
   var vis = 0.0;
-  vis += textureSampleCompareLevel(cityFxDepth, shadowSampler, suv + vec2f(-t, -t), sc.z);
-  vis += textureSampleCompareLevel(cityFxDepth, shadowSampler, suv + vec2f( t, -t), sc.z);
-  vis += textureSampleCompareLevel(cityFxDepth, shadowSampler, suv + vec2f(-t,  t), sc.z);
-  vis += textureSampleCompareLevel(cityFxDepth, shadowSampler, suv + vec2f( t,  t), sc.z);
-  return vis * 0.25;
+  for (var oy = -1; oy <= 1; oy++) {
+    for (var ox = -1; ox <= 1; ox++) {
+      vis += textureSampleCompareLevel(cityFxDepth, shadowSampler, suv + vec2f(f32(ox), f32(oy)) * t, sc.z);
+    }
+  }
+  return vis / 9.0;
 }
 fn sunlightPower() -> f32 { return mix(1.0, 0.12, camera.service.x); }
 fn cityFxHash(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453); }
@@ -418,7 +422,33 @@ fn aerial(rgb: vec3f, at: vec3f) -> vec3f {
   return mix(rgb, fogCol, haze);
 }
 fn cityLightOrigin() -> vec3f { return vec3f(0.); }
-fn localLighting(p: vec3f, up: vec3f) -> vec3f { return vec3f(.5); }
+fn localLighting(p: vec3f, n: vec3f) -> vec3f {
+  if (dynLights.cfg.z < 0.5) { return vec3f(0.0); }
+  let origin = cityFxWeather[91].xyz;
+  let q = p - origin;
+  let st = (q.xz + clamp(q.xz, vec2f(-32.0), vec2f(32.0))) * 0.25;
+  let y = q.y * mix(0.5, 0.25, cityFxWeather[0].w);
+  let k = vec3i(floor(vec3f(st.x, y, st.y))) + vec3i(24, 0, 24);
+  if (any(k < vec3i(0)) || any(k >= vec3i(48, 16, 48))) { return vec3f(0.0); }
+  let base = u32(k.x + 48 * k.z + 2304 * k.y) * 6u;
+  var incoming = vec3f(0.0);
+  for (var j: u32 = 0u; j < 6u; j = j + 1u) {
+    let lamp = cityLights[base + j];
+    if (lamp.w == 0.0) { break; }
+    let v = lamp.xyz - p;
+    let r2 = dot(v, v);
+    let blue = lamp.w < 0.0;
+    let range = select(19.36, 35.7, blue);
+    if (r2 > range) { continue; }
+    let incidence = dot(n, v * inverseSqrt(0.0001 + r2));
+    let toward = mix(0.15, 1.0, max(0.0, incidence));
+    let shell = 1.0 - smoothstep(range * 0.312, range, r2);
+    let gain = abs(lamp.w) * toward * shell / (1.0 + r2 * 0.35);
+    let hue = select(vec3f(1.42, 0.79, 0.34), vec3f(0.78, 1.06, 1.28), blue);
+    incoming += gain * hue;
+  }
+  return mix(0.16, 1.45, nightfall()) * incoming;
+}
 fn fieldPoint(p: vec3f) -> vec3f { return p; }
 fn twigSite(axis: SprayAxis, uv: vec2f) -> vec3f { return axis.mid + axis.along * axis.len * uv.x; }
 fn sprayAxis(pack: vec4u, grows: u32, size: f32) -> SprayAxis { return SprayAxis(vec3f(0.), vec3f(0.), vec3f(1.,0.,0.), vec3f(0.,1.,0.), vec3f(0.,0.,1.), 1., vec2f(0.), 0.); }
@@ -749,9 +779,9 @@ fn firelight(p: vec3f, n: vec3f) -> vec3f {
     let r = max(0.5, L.posRadius.w);
     if (d >= r) { continue; }
     let ldir = toL / max(d, 0.001);
-    let nd = max(0.16, dot(n, ldir));
+    let nd = max(0.20, dot(n, ldir));
     let fall = clamp(1.0 - d / r, 0.0, 1.0);
-    let att = (fall * fall) / (1.0 + 0.06 * d * d);
+    let att = (fall * fall) / (1.0 + 0.010 * d * d);
     var spot = 1.0;
     if (L.dirCone.w > -0.5) {
       let c = dot(-ldir, normalize(L.dirCone.xyz));

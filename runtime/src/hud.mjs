@@ -560,7 +560,21 @@ export function createHudController() {
       else if (e.code === "KeyN") el("btnNight").click();
       else if (e.code === "KeyR") el("btnStorm").click();
       else if (e.code === "KeyL") el("btnFlashlight")?.click();
-      else if (e.code === "KeyT") el("btnSlow").click();
+      else if (e.code === "KeyT" && !e.shiftKey) el("btnSlow").click();
+      else if (e.code === "KeyO" || (e.code === "KeyT" && e.shiftKey)) {
+        const presets = [
+          { name: "Morning",     sunTime: 0.22, night: false },
+          { name: "Noon",        sunTime: 0.50, night: false },
+          { name: "Golden Hour", sunTime: 0.84, night: false },
+          { name: "Night",       sunTime: 0.28, night: true  },
+        ];
+        const idx = ((camState._todIdx ?? 0) + 1) % presets.length;
+        camState._todIdx = idx;
+        const p = presets[idx];
+        camState.sunTime = p.sunTime;
+        if (camState.night !== p.night) el("btnNight")?.click();
+        showToast(`Time: ${p.name}`);
+      }
       else if (e.code === "KeyM") el("btnView").click();
       else if (e.code === "KeyV") el("btnLoads").click();
       else if (e.code === "KeyB") el("btnDozer").click();

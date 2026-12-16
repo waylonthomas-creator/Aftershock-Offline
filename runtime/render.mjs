@@ -629,10 +629,13 @@ export function compose(tool, prelude, resources) {
   let shadow = select(1.0, sunlit(o.at, nGeo), ndl > 0.01);
 
   let skyUp = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-  let hemiDay = mix(vec3f(0.24, 0.22, 0.20), vec3f(0.46, 0.58, 0.76), skyUp);
-  let hemiNight = mix(vec3f(0.032, 0.042, 0.072), vec3f(0.075, 0.115, 0.20), skyUp);
-  let sunCol = mix(vec3f(1.55, 1.40, 1.18), vec3f(0.18, 0.26, 0.42), night);
-  let bounce = vec3f(0.12, 0.10, 0.08) * max(0.0, -dot(n, sunDir)) * (1.0 - night * 0.85);
+  let lowSun = (1.0 - smoothstep(0.14, 0.56, sunDir.y)) * (1.0 - night);
+  let hemiDay = mix(vec3f(0.11, 0.12, 0.16), vec3f(0.24, 0.34, 0.52), skyUp);
+  let hemiNight = mix(vec3f(0.024, 0.032, 0.058), vec3f(0.06, 0.095, 0.17), skyUp);
+  let daySun = mix(vec3f(2.10, 1.92, 1.62), vec3f(2.35, 1.38, 0.72), lowSun);
+  let sunCol = mix(daySun, vec3f(0.26, 0.36, 0.58), night);
+  let bounce = vec3f(0.09, 0.08, 0.07) * max(0.0, -dot(n, sunDir)) * (1.0 - night * 0.85);
+  let flashBoost = vec3f(0.55, 0.68, 0.92) * camera.service.z;
 
   let halfV = normalize(sunDir + viewDir);
   let ndh = max(0.0, dot(n, halfV));
@@ -641,12 +644,12 @@ export function compose(tool, prelude, resources) {
   let specD = a2 / (3.14159 * denom * denom);
   let f0 = mix(vec3f(0.04), col, metal);
   let fresnel = f0 + (1.0 - f0) * pow(1.0 - ndv, 5.0);
-  let directSpec = fresnel * specD * 0.35 * ndl * (0.15 + 0.85 * shadow) * sunCol;
+  let directSpec = fresnel * specD * 0.35 * ndl * (0.08 + 0.92 * shadow) * sunCol;
   let envRefl = silverTrace(o.at, reflect(-viewDir, n), rough).rgb * fresnel * (1.0 - rough * 0.78);
-  let dyn = firelight(o.at, n);
+  let dyn = firelight(o.at, n) + localLighting(o.at, n);
   let dynSpec = fresnel * dyn * (0.35 + (1.0 - rough) * 1.1);
 
-  let diffuse = col * (1.0 - metal * 0.85) * (mix(hemiDay, hemiNight, night) + bounce + sunCol * ndl * (0.16 + 0.84 * shadow) + dyn);
+  let diffuse = col * (1.0 - metal * 0.85) * (mix(hemiDay, hemiNight, night) + bounce + flashBoost + sunCol * ndl * (0.05 + 0.95 * shadow) + dyn);
   let lit = diffuse + directSpec + envRefl + dynSpec + emit;
 
   let fog = 1.0 - exp(-dist * 0.0019);
