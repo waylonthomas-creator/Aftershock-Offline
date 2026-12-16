@@ -434,11 +434,13 @@ export const STORAGE_NAMES = [
 
 const STORAGE_SIZES = {
   cityFxSolids:   393216 * 16,     // ~6.3 MB: full standing city
-  cityFxLoose:    262144 * 16,     // ~4.2 MB: loose/demolished spans & moving vehicles
+  cityFxLoose:    1048576 * 16,    // 16 MB: loose/demolished spans & moving vehicles
   cityFxPaint:    65536,           // material palette + panel register + alarms
   cityFxForms:    65536,           // bodyForms
   cityFxFrames:   2 * 1024 * 1024, // 2 MB: pose matrix banks
-  cityFxEnclosed: 65536 * 16,      // enclosed/shield spans
+  cityFxEnclosed: 262144 * 16,     // 4 MB: enclosed/shield spans
+  cityFxHull:     (16384 + 8192 * 1024) * 4, // ~33.6 MB: inlay.js fitted skin pages + bookRoom
+  skinTable:      4 * 1024 * 1024, // 4 MB: skinBlocks.js block directory
   cityFxGreen:    65536 * 16,      // canopy branches
   cityFxBank:     65536 * 16,      // rubble bank
   cityFxSpalls:   256 * 1024,      // spalls mesh table
@@ -1825,4 +1827,479 @@ export function renderFrame({
     ppass.end();
   }
   device.queue.submit([encoder.finish()]);
+}
+
+/**
+ * Forward HD PBR pipeline for fitted inlay skins (cityFxHull + skinTable),
+ * rendering damaged walls, cut masonry, sloped roofs, and curbs.
+ */
+export function createSkinPipeline(device, resources, format, depthFormat) {
+  const code = /* wgsl */`
+struct Service { x: f32, y: f32, z: f32, w: f32 }
+struct Camera {
+  at: vec3f, forward: vec3f, up: vec3f, right: vec3f,
+  fov: f32, aspect: f32, near: f32, far: f32, time: f32, space: u32,
+  resolution: vec2f, matrix: mat4x4f, service: Service,
+}
+struct DynLight { posRadius: vec4f, colorInt: vec4f, dirCone: vec4f }
+struct DynLights { cfg: vec4f, lights: array<DynLight, 24> }
+
+@group(0) @binding(0)  var<uniform> camera: Camera;
+@group(0) @binding(1)  var<uniform> eyeMatrix: mat4x4f;
+@group(0) @binding(2)  var<uniform> hiddenBodies: array<vec4u, 4>;
+@group(0) @binding(3)  var<uniform> dynLights: DynLights;
+@group(0) @binding(4)  var<storage, read> skinTable: array<vec4u>;
+@group(0) @binding(5)  var<storage, read> cityFxHull: array<vec4u>;
+@group(0) @binding(6)  var<storage, read> cityFxFrames: array<mat4x4f>;
+@group(0) @binding(7)  var<storage, read> cityFxPaint: array<vec4f>;
+@group(0) @binding(8)  var<storage, read> cityFxSun: array<vec4f>;
+@group(0) @binding(9)  var cityFxDepth: texture_depth_2d;
+@group(0) @binding(10) var shadowSampler: sampler_comparison;
+@group(0) @binding(11) var silverFace: texture_cube<f32>;
+@group(0) @binding(12) var linearSampler: sampler;
+@group(0) @binding(13) var patinaMap: texture_2d_array<f32>;
+@group(0) @binding(14) var reliefMap: texture_2d_array<f32>;
+@group(0) @binding(15) var repeatSampler: sampler;
+
+const hullBook = 4096u;
+fn hullPage(slot: u32) -> u32 { return cityFxHull[slot >> 2u][slot & 3u]; }
+fn hullAt(base: u32, i: u32) -> vec4u { return cityFxHull[hullBook + (hullPage(base + (i >> 8u)) & 8191u) * 256u + (i & 255u)]; }
+fn hullBase(row: u32) -> u32 { return (row >> 8u) - (hullPage(row >> 8u) >> 13u); }
+
+fn isHiddenBody(id: u32) -> bool {
+  if (id == 0u) { return false; }
+  for (var k: u32 = 0u; k < 4u; k = k + 1u) {
+    let v = hiddenBodies[k];
+    if (v.x == id || v.y == id || v.z == id || v.w == id) { return true; }
+  }
+  return false;
+}
+
+struct VOut {
+  @builtin(position) pos: vec4f,
+  @location(0) at: vec3f,
+  @location(1) nx: vec3f,
+  @location(2) local: vec3f,
+  @location(3) tone: vec4f,
+  @location(4) @interpolate(flat) skinMeta: u32,
+}
+
+fn degenVOut() -> VOut {
+  var o: VOut;
+  o.pos = vec4f(0.0, 0.0, -2.0, 1.0);
+  return o;
+}
+
+@vertex fn vs_skin(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+  let blk = ii >> 5u;
+  let k = ii & 31u;
+  let counts = skinTable[0];
+  if (blk >= counts.x) { return degenVOut(); }
+  let a = skinTable[2u * (1u + blk)];
+  let extra = a.w >> 22u;
+  if (k > extra) { return degenVOut(); }
+  let key = (a.w & 0x3fffffu) + k;
+
+  let plate = hullAt(0u, key);
+  let hdr = plate.x >> 20u;
+  let side = (hdr >> 7u) & 7u;
+  let axis = side >> 1u;
+  if (axis > 2u) { return degenVOut(); }
+  let high = (side & 1u) != 0u;
+  let mat = hdr & 127u;
+  let body = (plate.y >> 20u) | ((hdr & 2048u) << 1u);
+  if (body > 0u && isHiddenBody(body)) { return degenVOut(); }
+
+  let fresh = (hdr & 1024u) != 0u;
+  let curved = (plate.w & 2147483648u) != 0u;
+  let profile = (plate.w & 536870912u) != 0u;
+  let wear = plate.z >> 20u;
+
+  let corner = plate & vec4u(1048575u);
+  let cIdx = array<u32, 4>(1u, 2u, 0u, 3u)[vi % 4u];
+  let point = hullAt(hullBase(key), corner[cIdx]);
+  let local = bitcast<vec3f>(point.xyz);
+
+  let nBase = select(vec3f(0.0), vec3f(1.0), vec3u(0u, 1u, 2u) == vec3u(axis)) * select(-1.0, 1.0, high);
+  let pNorm = unpack4x8snorm(point.w).xyz;
+  var nx = nBase;
+  if ((curved || profile) && dot(pNorm, pNorm) > 0.025) {
+    nx = normalize(pNorm);
+  } else if (!curved && fresh && dot(pNorm, pNorm) > 0.32 && dot(pNorm, nBase) > -0.25) {
+    nx = normalize(pNorm + nBase * 0.103);
+  }
+
+  var at = local;
+  if (body > 0u) {
+    let frame = cityFxFrames[body];
+    at = (frame * vec4f(local, 1.0)).xyz;
+    nx = (frame * vec4f(nx, 0.0)).xyz;
+  }
+
+  var tone = vec4f(0.0);
+  if (curved) {
+    let other = mat ^ ((point.w >> 24u) & 63u);
+    let w = array<f32, 4>(0.167, 0.333, 0.5, 0.708)[point.w >> 30u];
+    tone = mix(cityFxPaint[max(mat, other)], cityFxPaint[min(mat, other)], w);
+  }
+
+  let skinMeta = (mat & 127u)
+    | ((axis & 3u) << 7u)
+    | (select(0u, 1u, fresh) << 9u)
+    | (select(0u, 1u, curved) << 10u)
+    | (select(0u, 1u, profile) << 11u)
+    | ((wear & 63u) << 12u);
+
+  var o: VOut;
+  o.pos = camera.matrix * vec4f(at, 1.0);
+  o.at = at;
+  o.nx = nx;
+  o.local = local;
+  o.tone = tone;
+  o.skinMeta = skinMeta;
+  return o;
+}
+
+fn skinHash(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453); }
+fn skinNoise(p: vec2f) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(skinHash(i), skinHash(i + vec2f(1.0, 0.0)), u.x),
+    mix(skinHash(i + vec2f(0.0, 1.0)), skinHash(i + vec2f(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+fn skinAces(x: vec3f) -> vec3f {
+  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
+}
+fn skinSunlit(p: vec3f, n: vec3f) -> f32 {
+  let sc = eyeMatrix * vec4f(p + n * 0.16 + cityFxSun[0].xyz * 0.14, 1.0);
+  let suv = vec2f(sc.x * 0.5 + 0.5, 0.5 - sc.y * 0.5);
+  if (any(suv < vec2f(0.002)) || any(suv > vec2f(0.998)) || sc.z <= 0.0 || sc.z >= 1.0) { return 1.0; }
+  let t = 1.0 / 2048.0;
+  var vis = 0.0;
+  vis += textureSampleCompareLevel(cityFxDepth, shadowSampler, suv + vec2f(-t, -t), sc.z);
+  vis += textureSampleCompareLevel(cityFxDepth, shadowSampler, suv + vec2f( t, -t), sc.z);
+  vis += textureSampleCompareLevel(cityFxDepth, shadowSampler, suv + vec2f(-t,  t), sc.z);
+  vis += textureSampleCompareLevel(cityFxDepth, shadowSampler, suv + vec2f( t,  t), sc.z);
+  return vis * 0.25;
+}
+fn skinFirelight(p: vec3f, n: vec3f) -> vec3f {
+  if (dynLights.cfg.z < 0.5) { return vec3f(0.0); }
+  let count = min(24u, u32(max(0.0, dynLights.cfg.x)));
+  var acc = vec3f(0.0);
+  for (var i: u32 = 0u; i < count; i = i + 1u) {
+    let L = dynLights.lights[i];
+    let toL = L.posRadius.xyz - p;
+    let d = length(toL);
+    let r = max(0.5, L.posRadius.w);
+    if (d >= r) { continue; }
+    let ldir = toL / max(d, 0.001);
+    let nd = max(0.16, dot(n, ldir));
+    let fall = clamp(1.0 - d / r, 0.0, 1.0);
+    let att = (fall * fall) / (1.0 + 0.06 * d * d);
+    var spot = 1.0;
+    if (L.dirCone.w > -0.5) {
+      let c = dot(-ldir, normalize(L.dirCone.xyz));
+      spot = smoothstep(L.dirCone.w, min(0.999, L.dirCone.w + 0.18), c);
+    }
+    acc += L.colorInt.rgb * L.colorInt.w * att * spot * nd;
+  }
+  return acc;
+}
+
+@fragment fn fs_skin(o: VOut) -> @location(0) vec4f {
+  let night = camera.service.x;
+  let nGeo = normalize(o.nx);
+  let mp = o.local;
+  let mat = o.skinMeta & 127u;
+  let axis = (o.skinMeta >> 7u) & 3u;
+  let fresh = ((o.skinMeta >> 9u) & 1u) != 0u;
+  let curved = ((o.skinMeta >> 10u) & 1u) != 0u;
+  let profile = ((o.skinMeta >> 11u) & 1u) != 0u;
+  let soot = (o.skinMeta >> 12u) & 63u;
+
+  let uv = select(select(mp.xy, mp.yz, axis == 0u), mp.xz, axis == 1u);
+  let dist = length(o.at - camera.at);
+
+  var layer = 0;
+  var uvScale = 0.55;
+  var rough = 0.80;
+  var metal = 0.0;
+  var emit = vec3f(0.0);
+  var col = vec3f(0.45, 0.45, 0.45);
+
+  if (mat < 64u) {
+    let pal = cityFxPaint[mat];
+    if (dot(pal.rgb, pal.rgb) > 0.0001) { col = pal.rgb; }
+    rough = clamp(select(0.78, pal.a, pal.a > 0.01), 0.06, 0.99);
+
+    if (mat == 7u || mat == 25u || mat == 26u || mat == 13u) {
+      layer = 1; uvScale = 0.72;
+      if (!fresh) {
+        let cell = vec2f(uv.x * 4.35, uv.y * 13.5);
+        let row = floor(cell.y);
+        let st = vec2f(cell.x + 0.5 * (row - 2.0 * floor(row * 0.5)), cell.y);
+        let f = fract(st);
+        let mortar = smoothstep(0.0, 0.075, f.x) * smoothstep(0.0, 0.075, 1.0 - f.x) *
+                     smoothstep(0.0, 0.14, f.y) * smoothstep(0.0, 0.14, 1.0 - f.y);
+        let brickVar = 0.84 + 0.32 * skinHash(floor(st) + vec2f(f32(mat), 3.1));
+        let fade = 1.0 - smoothstep(28.0, 110.0, dist);
+        let brickCol = col * brickVar;
+        let mortarCol = mix(col * 0.55, vec3f(0.48, 0.46, 0.42), 0.65);
+        col = mix(col, mix(mortarCol, brickCol, mortar), fade * select(0.92, 0.35, axis == 1u));
+      }
+    } else if (mat == 4u || mat == 1u || mat == 16u || mat == 44u) {
+      layer = 3; uvScale = 0.85;
+    } else if (mat == 5u || mat == 6u || mat == 20u || mat == 21u || mat == 28u || mat == 45u || mat == 51u) {
+      layer = select(0, 2, mat == 20u || mat == 21u || mat == 28u || mat == 51u);
+      uvScale = 0.42;
+      if (!fresh) {
+        let pGrid = select(vec2f(0.42, 0.36), vec2f(0.85, 0.85), mat == 21u || mat == 45u);
+        let pf = fract(uv * pGrid);
+        let seam = smoothstep(0.0, 0.025, pf.x) * smoothstep(0.0, 0.025, 1.0 - pf.x) *
+                   smoothstep(0.0, 0.025, pf.y) * smoothstep(0.0, 0.025, 1.0 - pf.y);
+        let pVar = 0.92 + 0.16 * skinHash(floor(uv * pGrid));
+        let fade = 1.0 - smoothstep(35.0, 140.0, dist);
+        col = mix(col, col * pVar * (0.82 + 0.18 * seam), fade);
+      }
+    } else if (mat == 8u || mat == 9u || mat == 15u || mat == 40u) {
+      layer = 6; uvScale = 0.90;
+      if (!fresh) {
+        let pf = fract(uv.y * 5.5);
+        let seam = smoothstep(0.0, 0.05, pf) * smoothstep(0.0, 0.05, 1.0 - pf);
+        col *= (0.86 + 0.14 * seam);
+      }
+    } else if (mat == 11u || mat == 24u || mat == 29u || mat == 30u || mat == 36u || mat == 54u || mat == 55u) {
+      layer = 4; uvScale = 1.15; metal = 0.78; rough = min(rough, 0.42);
+    } else if ((mat >= 31u && mat <= 35u) || mat == 56u) {
+      layer = 4; uvScale = 0.8; metal = 0.18; rough = min(rough, 0.24);
+    } else if (mat == 18u || mat == 50u || mat == 52u || mat == 53u) {
+      layer = 5; rough = 0.2;
+      emit = col * mix(0.65, 2.8, night);
+    } else if (mat == 12u || mat == 27u || mat == 49u) {
+      layer = 5; uvScale = 0.55;
+    } else {
+      layer = 7; uvScale = 0.65;
+    }
+  }
+
+  if (curved) {
+    col = o.tone.rgb;
+    rough = clamp(select(0.78, o.tone.a, o.tone.a > 0.01), 0.06, 0.99);
+  }
+  if (fresh) {
+    rough = max(rough, 0.88);
+    metal *= 0.25;
+  }
+  if (!curved && !profile && soot > 0u) {
+    let sAmt = f32(soot) / 63.0;
+    col *= 1.0 - sAmt * 0.72;
+    rough = mix(rough, 0.95, sAmt);
+    metal *= 1.0 - sAmt * 0.85;
+  }
+
+  let pat = textureSample(patinaMap, repeatSampler, uv * uvScale, layer).rgb;
+  let rel = textureSample(reliefMap, repeatSampler, uv * uvScale, layer).rgb;
+  let texFade = 1.0 - smoothstep(55.0, 240.0, dist);
+  col *= mix(1.0, 0.78 + 0.44 * pat.g, texFade * 0.85);
+  rough = clamp(rough + (pat.r - 0.5) * 0.22 * texFade, 0.05, 0.99);
+
+  let refUp = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(nGeo.y) > 0.92);
+  let tAxis = normalize(cross(refUp, nGeo));
+  let bAxis = cross(nGeo, tAxis);
+  let bumpStr = select(0.32, 0.42, fresh) * texFade;
+  var n = normalize(nGeo + (tAxis * (rel.r * 2.0 - 1.0) + bAxis * (rel.g * 2.0 - 1.0)) * bumpStr);
+
+  if (dynLights.cfg.w > 0.01 && nGeo.y > 0.82 && mat != 10u) {
+    let pNoise = skinNoise(mp.xz * 0.11) * 0.65 + skinNoise(mp.xz * 0.34) * 0.35;
+    let wetMask = smoothstep(0.36, 0.62, pNoise) * dynLights.cfg.w;
+    col *= 1.0 - wetMask * 0.24;
+    rough = mix(rough, 0.06, wetMask);
+    n = normalize(mix(n, nGeo, wetMask * 0.88));
+  }
+
+  let viewDir = normalize(camera.at - o.at);
+  let sunDir = normalize(cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0));
+  let ndl = max(0.0, dot(n, sunDir));
+  let ndv = max(0.02, dot(n, viewDir));
+  let shadow = select(1.0, skinSunlit(o.at, nGeo), ndl > 0.01);
+
+  let skyUp = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+  let hemiDay = mix(vec3f(0.24, 0.22, 0.20), vec3f(0.46, 0.58, 0.76), skyUp);
+  let hemiNight = mix(vec3f(0.032, 0.042, 0.072), vec3f(0.075, 0.115, 0.20), skyUp);
+  let sunCol = mix(vec3f(1.55, 1.40, 1.18), vec3f(0.18, 0.26, 0.42), night);
+  let bounce = vec3f(0.12, 0.10, 0.08) * max(0.0, -dot(n, sunDir)) * (1.0 - night * 0.85);
+
+  let halfV = normalize(sunDir + viewDir);
+  let ndh = max(0.0, dot(n, halfV));
+  let a2 = max(0.004, rough * rough * rough * rough);
+  let denom = ndh * ndh * (a2 - 1.0) + 1.0;
+  let specD = a2 / (3.14159 * denom * denom);
+  let f0 = mix(vec3f(0.04), col, metal);
+  let fresnel = f0 + (1.0 - f0) * pow(1.0 - ndv, 5.0);
+  let directSpec = fresnel * specD * 0.35 * ndl * (0.15 + 0.85 * shadow) * sunCol;
+
+  var envRefl = vec3f(0.0);
+  if (dynLights.cfg.y > 0.5) {
+    let cube = textureSampleLevel(silverFace, linearSampler, reflect(-viewDir, n), rough * 4.0).rgb;
+    if (dot(cube, cube) > 1e-5) {
+      envRefl = cube * fresnel * (1.0 - rough * 0.78);
+    }
+  }
+  let dyn = skinFirelight(o.at, n);
+  let dynSpec = fresnel * dyn * (0.35 + (1.0 - rough) * 1.1);
+
+  let diffuse = col * (1.0 - metal * 0.85) * (mix(hemiDay, hemiNight, night) + bounce + sunCol * ndl * (0.16 + 0.84 * shadow) + dyn);
+  let lit = diffuse + directSpec + envRefl + dynSpec + emit;
+
+  let fog = 1.0 - exp(-dist * 0.0019);
+  let skyCol = mix(vec3f(0.45, 0.62, 0.82), vec3f(0.04, 0.07, 0.13), night);
+  return vec4f(pow(skinAces(mix(lit, skyCol, fog * 0.65)), vec3f(1.0 / 2.2)), 1.0);
+}
+`;
+  const mod = device.createShaderModule({ label: "skin.pbr", code });
+  const bgl = device.createBindGroupLayout({
+    label: "skin.pbr.bgl",
+    entries: [
+      { binding: 0,  visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
+      { binding: 1,  visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
+      { binding: 2,  visibility: GPUShaderStage.VERTEX,   buffer: { type: "uniform" } },
+      { binding: 3,  visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
+      { binding: 4,  visibility: GPUShaderStage.VERTEX,   buffer: { type: "read-only-storage" } },
+      { binding: 5,  visibility: GPUShaderStage.VERTEX,   buffer: { type: "read-only-storage" } },
+      { binding: 6,  visibility: GPUShaderStage.VERTEX,   buffer: { type: "read-only-storage" } },
+      { binding: 7,  visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "read-only-storage" } },
+      { binding: 8,  visibility: GPUShaderStage.FRAGMENT, buffer: { type: "read-only-storage" } },
+      { binding: 9,  visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "depth", viewDimension: "2d" } },
+      { binding: 10, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "comparison" } },
+      { binding: 11, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float", viewDimension: "cube" } },
+      { binding: 12, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
+      { binding: 13, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float", viewDimension: "2d-array" } },
+      { binding: 14, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float", viewDimension: "2d-array" } },
+      { binding: 15, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
+    ],
+  });
+  const bg = device.createBindGroup({
+    label: "skin.pbr.bg",
+    layout: bgl,
+    entries: [
+      { binding: 0,  resource: { buffer: resources.buffers.camera } },
+      { binding: 1,  resource: { buffer: resources.buffers.eye } },
+      { binding: 2,  resource: { buffer: resources.buffers.hiddenBodies } },
+      { binding: 3,  resource: { buffer: resources.buffers.dynLights } },
+      { binding: 4,  resource: { buffer: resources.buffers.byName.get("skinTable") } },
+      { binding: 5,  resource: { buffer: resources.buffers.byName.get("cityFxHull") } },
+      { binding: 6,  resource: { buffer: resources.buffers.byName.get("cityFxFrames") } },
+      { binding: 7,  resource: { buffer: resources.buffers.byName.get("cityFxPaint") } },
+      { binding: 8,  resource: { buffer: resources.buffers.byName.get("cityFxSun") } },
+      { binding: 9,  resource: resources.views[12] },
+      { binding: 10, resource: resources.samplers[28] },
+      { binding: 11, resource: resources.views[8] },
+      { binding: 12, resource: resources.samplers[27] },
+      { binding: 13, resource: resources.views[18] },
+      { binding: 14, resource: resources.views[14] },
+      { binding: 15, resource: resources.samplers[17] },
+    ],
+  });
+  const pipeline = device.createRenderPipeline({
+    label: "skin.pbr.pipe",
+    layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
+    vertex: { module: mod, entryPoint: "vs_skin" },
+    fragment: { module: mod, entryPoint: "fs_skin", targets: [{ format }] },
+    primitive: { topology: "triangle-strip", cullMode: "none", frontFace: "ccw" },
+    depthStencil: { format: depthFormat, depthWriteEnabled: true, depthCompare: "less" },
+  });
+  return { pipeline, bindGroups: [bg] };
+}
+
+/**
+ * Depth-only sun shadow pipeline for fitted inlay skins (cityFxHull + skinTable).
+ */
+export function createSkinShadowPipeline(device, resources) {
+  const code = /* wgsl */`
+struct Service { x: f32, y: f32, z: f32, w: f32 }
+struct Camera {
+  at: vec3f, forward: vec3f, up: vec3f, right: vec3f,
+  fov: f32, aspect: f32, near: f32, far: f32, time: f32, space: u32,
+  resolution: vec2f, matrix: mat4x4f, service: Service,
+}
+@group(0) @binding(0) var<uniform> sunCamera: Camera;
+@group(0) @binding(1) var<uniform> hiddenBodies: array<vec4u, 4>;
+@group(0) @binding(2) var<storage, read> skinTable: array<vec4u>;
+@group(0) @binding(3) var<storage, read> cityFxHull: array<vec4u>;
+@group(0) @binding(4) var<storage, read> cityFxFrames: array<mat4x4f>;
+
+const hullBook = 4096u;
+fn hullPage(slot: u32) -> u32 { return cityFxHull[slot >> 2u][slot & 3u]; }
+fn hullAt(base: u32, i: u32) -> vec4u { return cityFxHull[hullBook + (hullPage(base + (i >> 8u)) & 8191u) * 256u + (i & 255u)]; }
+fn hullBase(row: u32) -> u32 { return (row >> 8u) - (hullPage(row >> 8u) >> 13u); }
+
+fn isHiddenBody(id: u32) -> bool {
+  if (id == 0u) { return false; }
+  for (var k: u32 = 0u; k < 4u; k = k + 1u) {
+    let v = hiddenBodies[k];
+    if (v.x == id || v.y == id || v.z == id || v.w == id) { return true; }
+  }
+  return false;
+}
+
+@vertex fn vs_skin_shadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> @builtin(position) vec4f {
+  let blk = ii >> 5u;
+  let k = ii & 31u;
+  let counts = skinTable[0];
+  if (blk >= counts.x) { return vec4f(0.0, 0.0, -2.0, 1.0); }
+  let a = skinTable[2u * (1u + blk)];
+  if (k > (a.w >> 22u)) { return vec4f(0.0, 0.0, -2.0, 1.0); }
+  let key = (a.w & 0x3fffffu) + k;
+
+  let plate = hullAt(0u, key);
+  let hdr = plate.x >> 20u;
+  let axis = (hdr >> 8u) & 3u;
+  if (axis > 2u) { return vec4f(0.0, 0.0, -2.0, 1.0); }
+  let body = (plate.y >> 20u) | ((hdr & 2048u) << 1u);
+  if (body > 0u && isHiddenBody(body)) { return vec4f(0.0, 0.0, -2.0, 1.0); }
+
+  let corner = plate & vec4u(1048575u);
+  let cIdx = array<u32, 4>(1u, 2u, 0u, 3u)[vi % 4u];
+  let point = hullAt(hullBase(key), corner[cIdx]);
+  var at = bitcast<vec3f>(point.xyz);
+  if (body > 0u) {
+    at = (cityFxFrames[body] * vec4f(at, 1.0)).xyz;
+  }
+  return sunCamera.matrix * vec4f(at, 1.0);
+}
+`;
+  const mod = device.createShaderModule({ label: "skin.shadow", code });
+  const bgl = device.createBindGroupLayout({
+    label: "skin.shadow.bgl",
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: "uniform" } },
+      { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: "uniform" } },
+      { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: "read-only-storage" } },
+      { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: "read-only-storage" } },
+      { binding: 4, visibility: GPUShaderStage.VERTEX, buffer: { type: "read-only-storage" } },
+    ],
+  });
+  const bg = device.createBindGroup({
+    label: "skin.shadow.bg",
+    layout: bgl,
+    entries: [
+      { binding: 0, resource: { buffer: resources.buffers.sunCamera } },
+      { binding: 1, resource: { buffer: resources.buffers.hiddenBodies } },
+      { binding: 2, resource: { buffer: resources.buffers.byName.get("skinTable") } },
+      { binding: 3, resource: { buffer: resources.buffers.byName.get("cityFxHull") } },
+      { binding: 4, resource: { buffer: resources.buffers.byName.get("cityFxFrames") } },
+    ],
+  });
+  const pipeline = device.createRenderPipeline({
+    label: "skin.shadow.pipe",
+    layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
+    vertex: { module: mod, entryPoint: "vs_skin_shadow" },
+    primitive: { topology: "triangle-strip", cullMode: "none", frontFace: "ccw" },
+    depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less", depthBias: 2, depthBiasSlopeScale: 1.5 },
+  });
+  return { pipeline, bindGroups: [bg] };
 }

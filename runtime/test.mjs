@@ -189,5 +189,23 @@ try {
   err(`v5 module test: ${e.message}`);
 }
 
+console.log("\n6. Verifying fitted skin pipeline & storage buffer sizing...");
+try {
+  const drawMod = await import("./draw.mjs");
+  const drawSrc = fs.readFileSync(path.join(runtimeDir, "draw.mjs"), "utf8");
+  if (typeof drawMod.createSkinPipeline === "function" && typeof drawMod.createSkinShadowPipeline === "function") {
+    ok("draw.mjs exports createSkinPipeline & createSkinShadowPipeline");
+  } else {
+    err("draw.mjs missing createSkinPipeline / createSkinShadowPipeline");
+  }
+  if (/cityFxHull:\s*\(16384\s*\+\s*8192\s*\*\s*1024\)\s*\*\s*4/.test(drawSrc) && /skinTable:\s*4\s*\*\s*1024\s*\*\s*1024/.test(drawSrc)) {
+    ok("draw.mjs STORAGE_SIZES reserves cityFxHull (~33.6 MB) and skinTable (4 MB)");
+  } else {
+    err("draw.mjs STORAGE_SIZES missing full cityFxHull / skinTable allocation");
+  }
+} catch (e) {
+  err(`skin pipeline check: ${e.message}`);
+}
+
 console.log(`\nSummary: ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

@@ -12,6 +12,7 @@ import {
   createCubeEnvPipelines, uploadCubeFaceCamera,
   createPipeline, createShadowPipeline,
   createWaterPipeline, createGravelPipeline, createSkyPipeline, createPortalPipeline,
+  createSkinPipeline, createSkinShadowPipeline,
   createSceneTarget, createPostPipeline, rebuildPostBindGroup, uploadPostParams,
   uploadPortalCamera, buildMeshBuffers, renderFrame,
 } from "./draw.mjs";
@@ -214,6 +215,9 @@ async function boot() {
     const waterPipe = createWaterPipeline(device, res, sceneFormat, depthFormat);
     const gravelPipe = createGravelPipeline(device, res, sceneFormat, depthFormat);
     const skyPipe = createSkyPipeline(device, res, sceneFormat, depthFormat);
+    const skinPipe = createSkinPipeline(device, res, sceneFormat, depthFormat);
+    const skinShadowPipe = createSkinShadowPipeline(device, res);
+    window.__skinStats = () => ({ blocks: stageMod?.skinCounts?.()?.[0] || 0, counts: stageMod?.skinCounts?.() || null });
     glbRenderer = createGlbCarRenderer(device, res, sceneFormat, depthFormat);
     const glbLibrary = new Map();
     const garageCfg = loadGarageConfig();
@@ -431,10 +435,12 @@ async function boot() {
         };
       }
 
+      const skinBlockCount = stageMod?.skinCounts?.()?.[0] || 0;
       const shadowDrawCalls = [];
       if (camState.shadows) {
         if (fixedShadowPipe && c.liveSolidRows > 0) shadowDrawCalls.push({ pipeline: fixedShadowPipe.pipeline, bindGroups: fixedShadowPipe.bindGroups, vertexCount: 4, instanceCount: c.liveSolidRows * 3 });
         if (movingShadowPipe && c.liveLooseRows > 0) shadowDrawCalls.push({ pipeline: movingShadowPipe.pipeline, bindGroups: movingShadowPipe.bindGroups, vertexCount: 4, instanceCount: c.liveLooseRows * 3 });
+        if (skinShadowPipe && skinBlockCount > 0) shadowDrawCalls.push({ pipeline: skinShadowPipe.pipeline, bindGroups: skinShadowPipe.bindGroups, vertexCount: 4, instanceCount: skinBlockCount * 32 });
       }
       const portalDrawCalls = [];
       const apMod = mod("aperture");
@@ -451,6 +457,7 @@ async function boot() {
       if (skyPipe) drawCalls.push({ pipeline: skyPipe.pipeline, bindGroups: skyPipe.bindGroups, vertexCount: 4, instanceCount: 1 });
       if (pipe("fixed") && c.liveSolidRows > 0) drawCalls.push({ pipeline: pipe("fixed").pipeline, bindGroups: pipe("fixed").bindGroups, vertexCount: 4, instanceCount: c.liveSolidRows * 3 });
       if (pipe("moving") && c.liveLooseRows > 0) drawCalls.push({ pipeline: pipe("moving").pipeline, bindGroups: pipe("moving").bindGroups, vertexCount: 4, instanceCount: c.liveLooseRows * 3 });
+      if (skinPipe && skinBlockCount > 0) drawCalls.push({ pipeline: skinPipe.pipeline, bindGroups: skinPipe.bindGroups, vertexCount: 4, instanceCount: skinBlockCount * 32 });
 
       const hiddenIds = [];
       if (camState.glbCars && glbRenderer && s.status?.road?.vehicles?.length) {

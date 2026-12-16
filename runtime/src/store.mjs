@@ -253,6 +253,10 @@ export function createGpuWriter({ device, res, host }) {
       counts.syncedPaneRows = 0;
       counts.liveBankRows = 0;
       counts.liveGranuleRows = 0;
+      if (device && res) {
+        const skinBuf = res.buffers.byName.get("skinTable");
+        if (skinBuf) device.queue.writeBuffer(skinBuf, 0, new Uint32Array(8).buffer);
+      }
     },
     syncPaneSeen() {
       if (counts.livePaneRows > 0 && counts.livePaneRows !== counts.syncedPaneRows && device && res) {
