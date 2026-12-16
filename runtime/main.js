@@ -54,7 +54,14 @@ async function boot() {
       else if (a.limits?.maxStorageBuffersPerShaderStage > 8) requiredLimits.maxStorageBuffersPerShaderStage = a.limits.maxStorageBuffersPerShaderStage;
       device = await a.requestDevice({ requiredLimits });
       workerShim.setActiveDevice(device);
-      device.addEventListener?.("uncapturederror", e => say("gpu error: " + e.error.message));
+      device.addEventListener?.("uncapturederror", e => {
+        say("gpu error: " + e.error.message);
+        console.error("WebGPU uncapturederror:", e.error);
+      });
+      device.lost?.then?.(info => {
+        say("gpu lost: " + info.message);
+        console.error("WebGPU device lost:", info);
+      });
       gpuName = (a.info?.description || "WebGPU").slice(0, 64);
     }
   } catch (e) { say("adapter: " + e.message); }
@@ -322,10 +329,12 @@ async function boot() {
     };
     if (stageMod?.step) safeStep("stage.init", () => { stageMod.step(stageThing, 1 / 60); say("stage.step() booted kiln.js city worker"); });
 
-    let lastT = performance.now(), fpsFrames = 0, fpsTimer = performance.now(), fpsVal = 60, liveCityLogged = false;
+    let lastT = performance.now(), fpsFrames = 0, fpsTimer = performance.now(), fpsVal = 60, liveCityLogged = false, frameCount = 0;
     const mod = n => modules.get(n), pipe = n => pipelines.get(n);
 
     function tick(now) {
+      resizeCanvas();
+      frameCount++;
       const rawDt = Math.max(0.001, Math.min(0.05, (now - lastT) / 1000));
       lastT = now;
       const dt = rawDt * (globalThis.time.scale || 1.0);
@@ -451,9 +460,9 @@ async function boot() {
         wetness: camState.rainWetness,
       });
 
-      // Amortized 1-face/frame 256x256 cubemap update for live reflections
+      // Amortized 1-face every 3 frames 256x256 cubemap update for live reflections
       let cubePass = null;
-      if (camState.reflections && cubeEnv && c.liveSolidRows > 0 && res.silverFaceViews) {
+      if (camState.reflections && (frameCount % 3 === 0) && cubeEnv && c.liveSolidRows > 0 && res.silverFaceViews) {
         cubeFaceIdx = (cubeFaceIdx + 1) % 6;
         uploadCubeFaceCamera(device, res.buffers, [cam.at[0], Math.max(2.5, cam.at[1]), cam.at[2]], cubeFaceIdx, cam);
         cubePass = {
@@ -501,6 +510,7 @@ async function boot() {
           yawOffsetRad: ((garageCfg.tuning.yawDeg || 0) * Math.PI) / 180,
           tint: hexToRgb(garageCfg.tuning.tint),
         };
+        let glbShadowsCast = 0;
         s.status.road.vehicles.forEach((v, idx) => {
           if (v.dozer) return;
           const nm = (v.name || "").toLowerCase();
@@ -517,9 +527,12 @@ async function boot() {
           const heading = hLen > 0.05 ? Math.atan2(v.dx, v.dz) : 0;
           const pitch = Math.asin(Math.max(-0.5, Math.min(0.5, v.dy || 0)));
           const groundY = Math.max(0.02, (v.y || 0.7) - (v.halfH || 0.72));
+          const distSq = (v.x - cam.at[0]) ** 2 + (v.z - cam.at[2]) ** 2;
+          const castGlbShadow = camState.shadows && distSq < 55 * 55 && glbShadowsCast < 3;
+          if (castGlbShadow) glbShadowsCast++;
           const drawn = glbRenderer.emitDrawCalls(
             m, [v.x, groundY, v.z], heading, pitch, drawCalls,
-            camState.shadows ? shadowDrawCalls : null,
+            castGlbShadow ? shadowDrawCalls : null,
             { night: isNight, braking: !!(brakesMask & (1 << idx)) },
             gOpts
           );

@@ -510,12 +510,14 @@ export function compose(tool, prelude, resources) {
         const matPos = hasBase ? "o.base" : "o.at";
         glue.push(`@fragment fn frag_${fn}(o: VertexOutput) -> @location(0) vec4f {
   let night = nightfall();
-  let nGeo = normalize(o.nx);
+  let nLen = length(o.nx);
+  let nGeo = select(vec3f(0.0, 1.0, 0.0), o.nx / nLen, nLen > 1e-5);
   let mp = ${matPos};
   let axis = o.key & 3u;
   let mat = (o.key >> 2u) & 127u;
   let uv = select(select(mp.xy, mp.yz, axis == 0u), mp.xz, axis == 1u);
-  let dist = length(o.at - camera.at);
+  let toEye = camera.at - o.at;
+  let dist = length(toEye);
 
   // Pick HD atlas layer (0..7) & UV scale from solid/matter.js material family
   var layer = 0;
@@ -606,9 +608,10 @@ export function compose(tool, prelude, resources) {
   col *= mix(1.0, 0.78 + 0.44 * pat.g, texFade * select(0.85, 0.35, mat >= 64u));
   rough = clamp(rough + (pat.r - 0.5) * 0.22 * texFade, 0.05, 0.99);
 
-  // Tangent-space normal perturbation from reliefMap
-  let tAxis = select(select(vec3f(1., 0., 0.), vec3f(0., 0., 1.), axis == 0u), vec3f(1., 0., 0.), axis == 1u);
-  let bAxis = normalize(cross(nGeo, tAxis));
+  // Safe orthonormal tangent-space normal perturbation from reliefMap
+  let refUp = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(nGeo.y) > 0.92);
+  let tAxis = normalize(cross(refUp, nGeo));
+  let bAxis = cross(nGeo, tAxis);
   let bumpStr = select(0.32, 0.12, mat >= 64u) * texFade;
   var n = normalize(nGeo + (tAxis * (rel.r * 2.0 - 1.0) + bAxis * (rel.g * 2.0 - 1.0)) * bumpStr);
 
@@ -622,10 +625,10 @@ export function compose(tool, prelude, resources) {
   }
 
   // Physically based lighting: directional sun + 2048x2048 PCF shadows + GGX + cubemap + dynamic lights
-  let viewDir = normalize(camera.at - o.at);
+  let viewDir = select(vec3f(0.0, 1.0, 0.0), toEye / dist, dist > 1e-4);
   let sunDir = normalize(cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0));
   let ndl = max(0.0, dot(n, sunDir));
-  let ndv = max(0.02, dot(n, viewDir));
+  let ndv = clamp(dot(n, viewDir), 0.02, 1.0);
   let shadow = select(1.0, sunlit(o.at, nGeo), ndl > 0.01);
 
   let skyUp = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
@@ -637,24 +640,26 @@ export function compose(tool, prelude, resources) {
   let bounce = vec3f(0.09, 0.08, 0.07) * max(0.0, -dot(n, sunDir)) * (1.0 - night * 0.85);
   let flashBoost = vec3f(0.55, 0.68, 0.92) * camera.service.z;
 
-  let halfV = normalize(sunDir + viewDir);
+  let hvSum = sunDir + viewDir;
+  let hvLen = length(hvSum);
+  let halfV = select(n, hvSum / hvLen, hvLen > 1e-4);
   let ndh = max(0.0, dot(n, halfV));
   let a2 = max(0.004, rough * rough * rough * rough);
   let denom = ndh * ndh * (a2 - 1.0) + 1.0;
   let specD = a2 / (3.14159 * denom * denom);
   let f0 = mix(vec3f(0.04), col, metal);
-  let fresnel = f0 + (1.0 - f0) * pow(1.0 - ndv, 5.0);
+  let fresnel = f0 + (1.0 - f0) * pow(max(0.0, 1.0 - ndv), 5.0);
   let directSpec = fresnel * specD * 0.35 * ndl * (0.08 + 0.92 * shadow) * sunCol;
   let envRefl = silverTrace(o.at, reflect(-viewDir, n), rough).rgb * fresnel * (1.0 - rough * 0.78);
   let dyn = firelight(o.at, n) + localLighting(o.at, n);
   let dynSpec = fresnel * dyn * (0.35 + (1.0 - rough) * 1.1);
 
   let diffuse = col * (1.0 - metal * 0.85) * (mix(hemiDay, hemiNight, night) + bounce + flashBoost + sunCol * ndl * (0.05 + 0.95 * shadow) + dyn);
-  let lit = diffuse + directSpec + envRefl + dynSpec + emit;
+  let lit = clamp(diffuse + directSpec + envRefl + dynSpec + emit, vec3f(0.0), vec3f(64.0));
 
   let fog = 1.0 - exp(-dist * 0.0019);
   let skyCol = mix(vec3f(0.45, 0.62, 0.82), vec3f(0.04, 0.07, 0.13), night);
-  return vec4f(pow(aces(mix(lit, skyCol, fog * 0.65)), vec3f(1.0 / 2.2)), 1.0);
+  return vec4f(pow(max(vec3f(0.0), aces(mix(lit, skyCol, fog * 0.65))), vec3f(1.0 / 2.2)), 1.0);
 }`);
       } else {
         const keyBlock = hasKey ? `

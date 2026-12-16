@@ -1435,14 +1435,22 @@ struct PostOut {
   return o;
 }
 
+fn sanitize(c: vec3f) -> vec3f {
+  let r = select(0.0, clamp(c.r, 0.0, 32.0), c.r >= 0.0 && c.r <= 65000.0);
+  let g = select(0.0, clamp(c.g, 0.0, 32.0), c.g >= 0.0 && c.g <= 65000.0);
+  let b = select(0.0, clamp(c.b, 0.0, 32.0), c.b >= 0.0 && c.b <= 65000.0);
+  return vec3f(r, g, b);
+}
+
 fn brightKnee(c: vec3f) -> vec3f {
-  let l = max(c.r, max(c.g, c.b));
+  let s = sanitize(c);
+  let l = max(s.r, max(s.g, s.b));
   let k = max(0.0, l - 0.85);
-  return c * (k / max(l, 1e-4));
+  return s * (k / max(l, 1e-4));
 }
 
 @fragment fn fs_post(v: PostOut) -> @location(0) vec4f {
-  var col = textureSample(sceneTex, sceneSampler, v.uv).rgb;
+  var col = sanitize(textureSample(sceneTex, sceneSampler, v.uv).rgb);
 
   // Dual-radius 13-tap bloom on HDR emissives (> 0.85)
   if (params.bloom > 0.001) {
@@ -1786,7 +1794,9 @@ export function renderFrame({
     }
     ppass.end();
   }
-  const swapView = context.getCurrentTexture().createView();
+  const swapTex = context.getCurrentTexture();
+  if (!swapTex || swapTex.width === 0 || swapTex.height === 0) return;
+  const swapView = swapTex.createView();
   const mainTarget = (sceneColorView && postPass?.bindGroup) ? sceneColorView : swapView;
   const pass = encoder.beginRenderPass({
     colorAttachments: [{
@@ -1934,6 +1944,7 @@ fn degenVOut() -> VOut {
   var at = local;
   if (body > 0u) {
     let frame = cityFxFrames[body];
+    if (frame[3].w < 0.5) { return degenVOut(); }
     at = (frame * vec4f(local, 1.0)).xyz;
     nx = (frame * vec4f(nx, 0.0)).xyz;
   }
@@ -2045,7 +2056,8 @@ fn skinLocalLighting(p: vec3f, n: vec3f, night: f32) -> vec3f {
 
 @fragment fn fs_skin(o: VOut) -> @location(0) vec4f {
   let night = camera.service.x;
-  let nGeo = normalize(o.nx);
+  let nLen = length(o.nx);
+  let nGeo = select(vec3f(0.0, 1.0, 0.0), o.nx / nLen, nLen > 1e-5);
   let mp = o.local;
   let mat = o.skinMeta & 127u;
   let axis = (o.skinMeta >> 7u) & 3u;
@@ -2154,10 +2166,12 @@ fn skinLocalLighting(p: vec3f, n: vec3f, night: f32) -> vec3f {
     n = normalize(mix(n, nGeo, wetMask * 0.88));
   }
 
-  let viewDir = normalize(camera.at - o.at);
+  let toEye = camera.at - o.at;
+  let eyeDist = length(toEye);
+  let viewDir = select(vec3f(0.0, 1.0, 0.0), toEye / eyeDist, eyeDist > 1e-4);
   let sunDir = normalize(cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0));
   let ndl = max(0.0, dot(n, sunDir));
-  let ndv = max(0.02, dot(n, viewDir));
+  let ndv = clamp(dot(n, viewDir), 0.02, 1.0);
   let shadow = select(1.0, skinSunlit(o.at, nGeo), ndl > 0.01);
 
   let skyUp = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
@@ -2169,13 +2183,15 @@ fn skinLocalLighting(p: vec3f, n: vec3f, night: f32) -> vec3f {
   let bounce = vec3f(0.09, 0.08, 0.07) * max(0.0, -dot(n, sunDir)) * (1.0 - night * 0.85);
   let flashBoost = vec3f(0.55, 0.68, 0.92) * camera.service.z;
 
-  let halfV = normalize(sunDir + viewDir);
+  let hvSum = sunDir + viewDir;
+  let hvLen = length(hvSum);
+  let halfV = select(n, hvSum / hvLen, hvLen > 1e-4);
   let ndh = max(0.0, dot(n, halfV));
   let a2 = max(0.004, rough * rough * rough * rough);
   let denom = ndh * ndh * (a2 - 1.0) + 1.0;
   let specD = a2 / (3.14159 * denom * denom);
   let f0 = mix(vec3f(0.04), col, metal);
-  let fresnel = f0 + (1.0 - f0) * pow(1.0 - ndv, 5.0);
+  let fresnel = f0 + (1.0 - f0) * pow(max(0.0, 1.0 - ndv), 5.0);
   let directSpec = fresnel * specD * 0.35 * ndl * (0.08 + 0.92 * shadow) * sunCol;
 
   var envRefl = vec3f(0.0);
@@ -2189,11 +2205,11 @@ fn skinLocalLighting(p: vec3f, n: vec3f, night: f32) -> vec3f {
   let dynSpec = fresnel * dyn * (0.35 + (1.0 - rough) * 1.1);
 
   let diffuse = col * (1.0 - metal * 0.85) * (mix(hemiDay, hemiNight, night) + bounce + flashBoost + sunCol * ndl * (0.05 + 0.95 * shadow) + dyn);
-  let lit = diffuse + directSpec + envRefl + dynSpec + emit;
+  let lit = clamp(diffuse + directSpec + envRefl + dynSpec + emit, vec3f(0.0), vec3f(64.0));
 
   let fog = 1.0 - exp(-dist * 0.0019);
   let skyCol = mix(vec3f(0.45, 0.62, 0.82), vec3f(0.04, 0.07, 0.13), night);
-  return vec4f(pow(skinAces(mix(lit, skyCol, fog * 0.65)), vec3f(1.0 / 2.2)), 1.0);
+  return vec4f(pow(max(vec3f(0.0), skinAces(mix(lit, skyCol, fog * 0.65))), vec3f(1.0 / 2.2)), 1.0);
 }
 `;
   const mod = device.createShaderModule({ label: "skin.pbr", code });
@@ -2307,7 +2323,9 @@ fn isHiddenBody(id: u32) -> bool {
   let point = hullAt(hullBase(key), corner[cIdx]);
   var at = bitcast<vec3f>(point.xyz);
   if (body > 0u) {
-    at = (cityFxFrames[body] * vec4f(at, 1.0)).xyz;
+    let frame = cityFxFrames[body];
+    if (frame[3].w < 0.5) { return vec4f(0.0, 0.0, -2.0, 1.0); }
+    at = (frame * vec4f(at, 1.0)).xyz;
   }
   return sunCamera.matrix * vec4f(at, 1.0);
 }

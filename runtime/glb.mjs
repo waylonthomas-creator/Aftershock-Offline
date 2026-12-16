@@ -313,12 +313,17 @@ fn fs_car(i: Vout) -> @location(0) vec4f {
   let texCol = textureSample(baseTex, baseSamp, i.uv);
   let albedo = car.baseColor.rgb * select(vec3f(1.0), texCol.rgb, car.pbr.z > 0.5);
   let alpha = car.baseColor.a * select(1.0, texCol.a, car.pbr.z > 0.5);
-  let n = normalize(i.norm);
-  let v = normalize(camera.at - i.world);
-  let l = normalize(cityFxSun[0].xyz);
-  let h = normalize(l + v);
+  let nLen = length(i.norm);
+  let n = select(vec3f(0.0, 1.0, 0.0), i.norm / nLen, nLen > 1e-5);
+  let toEye = camera.at - i.world;
+  let eyeDist = length(toEye);
+  let v = select(vec3f(0.0, 1.0, 0.0), toEye / eyeDist, eyeDist > 1e-4);
+  let l = normalize(cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0));
+  let hvSum = l + v;
+  let hvLen = length(hvSum);
+  let h = select(n, hvSum / hvLen, hvLen > 1e-4);
   let ndl = max(0.0, dot(n, l));
-  let ndv = max(0.001, dot(n, v));
+  let ndv = clamp(dot(n, v), 0.02, 1.0);
   let ndh = max(0.0, dot(n, h));
 
   let night = camera.service.x;
@@ -357,7 +362,7 @@ fn fs_car(i: Vout) -> @location(0) vec4f {
   }
 
   let f0 = mix(vec3f(0.04), albedo, met);
-  let fresnel = f0 + (1.0 - f0) * pow(1.0 - ndv, 5.0);
+  let fresnel = f0 + (1.0 - f0) * pow(max(0.0, 1.0 - ndv), 5.0);
   let shininess = mix(180.0, 12.0, rough * rough);
   let spec = pow(ndh, shininess) * (0.35 + 1.4 * (1.0 - rough));
   let clearcoat = pow(ndh, 220.0) * 0.65 * (1.0 - rough * 0.7);
