@@ -346,9 +346,11 @@ export function createHudController() {
       if (!garageCfg) return;
       const saved = await listSavedGlbs();
       const options = [
-        { id: "builtin:sport",  name: "Concept Supercar (Built-in)" },
-        { id: "builtin:patrol", name: "Ground Vehicle (Built-in)" },
-        { id: "builtin:truck",  name: "Delivery Truck (Built-in)" },
+        { id: "builtin:ferrari", name: "Ferrari 458 Italia (Built-in)" },
+        { id: "builtin:porsche", name: "Porsche 911 (Built-in)" },
+        { id: "builtin:sport",   name: "Concept Supercar (Built-in)" },
+        { id: "builtin:patrol",  name: "Ground Vehicle (Built-in)" },
+        { id: "builtin:truck",   name: "Delivery Truck (Built-in)" },
         ...saved.map(x => ({ id: x.id, name: `${x.name} (Saved)` })),
       ];
       for (const [selId, slotKey] of [["garSport", "sport"], ["garPatrol", "patrol"], ["garTruck", "truck"], ["garDriven", "driven"]]) {

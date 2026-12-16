@@ -5,7 +5,7 @@
 
 const DB_NAME = "aftershock_garage_db";
 const STORE_NAME = "models";
-const CFG_KEY = "aftershock_garage_cfg_v1";
+const CFG_KEY = "aftershock_garage_cfg_v2";
 
 export const GARAGE_TINTS = [
   { name: "Natural",  hex: "#ffffff" },
@@ -20,10 +20,10 @@ export const GARAGE_TINTS = [
 
 export const DEFAULT_GARAGE = {
   slots: {
-    sport: "builtin:sport",
-    patrol: "builtin:patrol",
+    sport: "builtin:ferrari",
+    patrol: "builtin:porsche",
     truck: "builtin:truck",
-    driven: "builtin:sport",
+    driven: "builtin:ferrari",
   },
   tuning: {
     scale: 1.0,

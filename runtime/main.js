@@ -184,7 +184,7 @@ async function boot() {
 
   let trafficStartedForMap = -1;
   let glbRenderer = null;
-  const glbModels = { sport: null, patrol: null, truck: null, custom: null };
+  const glbModels = { ferrari: null, porsche: null, sport: null, patrol: null, truck: null, custom: null };
 
   if (device && res && shaders.size) {
     const pipelines = new Map();
@@ -219,9 +219,11 @@ async function boot() {
     const garageCfg = loadGarageConfig();
     (async () => {
       for (const [slot, url, label, len] of [
-        ["sport",  "./models/car_concept.glb",    "Concept Supercar", 4.6],
-        ["patrol", "./models/ground_vehicle.glb", "Ground Vehicle",   4.8],
-        ["truck",  "./models/milk_truck.glb",     "Delivery Truck",   5.0],
+        ["ferrari", "./models/ferrari_458.glb",    "Ferrari 458 Italia", 4.53],
+        ["porsche", "./models/porsche_911.glb",    "Porsche 911",        4.52],
+        ["sport",   "./models/car_concept.glb",    "Concept Supercar",   4.6],
+        ["patrol",  "./models/ground_vehicle.glb", "Ground Vehicle",     4.8],
+        ["truck",   "./models/milk_truck.glb",     "Delivery Truck",     5.0],
       ]) {
         try {
           const m = await glbRenderer.loadUrl(url, label, len);
@@ -452,7 +454,7 @@ async function boot() {
 
       const hiddenIds = [];
       if (camState.glbCars && glbRenderer && s.status?.road?.vehicles?.length) {
-        const allModels = [...new Set([glbModels.custom, glbModels.sport, glbModels.patrol, glbModels.truck, ...glbLibrary.values()])];
+        const allModels = [...new Set([glbModels.custom, glbModels.ferrari, glbModels.porsche, glbModels.sport, glbModels.patrol, glbModels.truck, ...glbLibrary.values()])];
         glbRenderer.beginFrame(allModels);
         const brakesMask = s.status.road.brakes || 0;
         const isNight = camState.nightBlend > 0.35;
