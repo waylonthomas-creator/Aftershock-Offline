@@ -1275,13 +1275,18 @@ fn fs_sky(i: SkyOut) -> @location(0) vec4f {
   let nightZenith = vec3f(0.006, 0.012, 0.036);
   let nightHorizon = vec3f(0.025, 0.045, 0.095);
 
+  let lowSun = (1.0 - smoothstep(0.14, 0.58, sunDir.y)) * (1.0 - night) * (1.0 - storm * 0.82);
   let hMix = pow(1.0 - max(0.0, y), 4.2);
-  var skyDay = mix(mix(dayZenith, dayHorizon, hMix), mix(stormZenith, stormHorizon, hMix), storm * 0.88);
+  let goldenZenith = vec3f(0.045, 0.12, 0.38);
+  let goldenHorizon = mix(vec3f(0.88, 0.46, 0.22), vec3f(0.98, 0.56, 0.24), pow(sunCos, 2.0));
+  let clearDay = mix(mix(dayZenith, goldenZenith, lowSun * 0.65), mix(dayHorizon, goldenHorizon, lowSun * 0.88), hMix);
+  var skyDay = mix(clearDay, mix(stormZenith, stormHorizon, hMix), storm * 0.88);
   var skyNight = mix(nightZenith, nightHorizon, hMix);
   var col = mix(skyDay, skyNight, night);
 
   // Warm sun corona & crisp solar disc (fades in storm/night)
   let sunVis = (1.0 - night * 0.96) * (1.0 - storm * 0.85);
+  col += vec3f(1.0, 0.52, 0.22) * pow(sunCos, 3.0) * 0.32 * lowSun * sunVis;
   col += vec3f(0.95, 0.68, 0.36) * pow(sunCos, 8.0) * 0.28 * sunVis;
   col += vec3f(1.0, 0.90, 0.70) * pow(sunCos, 72.0) * 0.75 * sunVis;
   col += vec3f(3.0, 2.7, 2.2) * smoothstep(0.9990, 0.9996, sunCos) * sunVis;

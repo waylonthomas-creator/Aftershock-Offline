@@ -13,7 +13,7 @@ This file is the living backlog for the **Aftershock Continual Graphics & Stabil
   - Check off the completed item below (`- [x]`) and append a row to `## Automation Run Log`.
 
 ## Prioritized Backlog
-- [ ] **Sky & Golden Hour Horizon Scattering**: Add warm Rayleigh/Mie sunset horizon gradient + low-sun atmospheric glow in `createSkyPipeline` (`runtime/draw.mjs`) synced to `cityFxSun.y`, matching the golden-hour sunlight on buildings.
+- [x] **Sky & Golden Hour Horizon Scattering**: Add warm Rayleigh/Mie sunset horizon gradient + low-sun atmospheric glow in `createSkyPipeline` (`runtime/draw.mjs`) synced to `cityFxSun.y`, matching the golden-hour sunlight on buildings.
 - [ ] **Contact Shadows / Ground Ambient Occlusion**: Add subtle height-based contact darkening near ground level (`y < 0.35`) and building-street creases in `runtime/render.mjs` and `runtime/draw.mjs` (`skin.pbr`) so walls, curbs, and debris feel deeply grounded.
 - [ ] **PBR Wet Asphalt & Puddle Reflections in Storm**: Upgrade storm puddles in `runtime/render.mjs` and `runtime/draw.mjs` (`skin.pbr`) with rain-ripple normal perturbation animated by `camera.time` so wet streets shimmer dynamically during storms.
 - [ ] **Screen-Space / Distance Fog Height Falloff**: Upgrade linear exponential fog in `runtime/render.mjs`, `runtime/draw.mjs` (`skin.pbr`, `water`), and `runtime/glb.mjs` to height-attenuated atmospheric haze (thicker near street level, crisper upper skyline, tinted toward the sun direction).
@@ -29,3 +29,4 @@ This file is the living backlog for the **Aftershock Continual Graphics & Stabil
 ## Automation Run Log
 | Date | Item | Commit | Tests | Browser Check |
 | :--- | :--- | :--- | :--- | :--- |
+| 2026-12-17 | Sky & Golden Hour Horizon Scattering | pending | 41 passed, 0 failed | 0 GPU/404 errors (60 FPS) |
