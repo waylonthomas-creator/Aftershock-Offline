@@ -13,8 +13,9 @@
  */
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const SELF = path.dirname(new URL(import.meta.url).pathname.replace(/^\//, ""));
+const SELF = path.dirname(fileURLToPath(import.meta.url));
 const NAMES = path.resolve(SELF, "globals.json");
 
 export const DECLARED = new Set([
