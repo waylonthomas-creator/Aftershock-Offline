@@ -1980,7 +1980,8 @@ fn degenVOut() -> VOut {
     | (select(0u, 1u, fresh) << 9u)
     | (select(0u, 1u, curved) << 10u)
     | (select(0u, 1u, profile) << 11u)
-    | ((wear & 63u) << 12u);
+    | ((wear & 63u) << 12u)
+    | (select(0u, 1u, body > 0u) << 18u);
 
   var o: VOut;
   o.pos = camera.matrix * vec4f(at, 1.0);
@@ -2087,6 +2088,7 @@ fn skinLocalLighting(p: vec3f, n: vec3f, night: f32) -> vec3f {
   let curved = ((o.skinMeta >> 10u) & 1u) != 0u;
   let profile = ((o.skinMeta >> 11u) & 1u) != 0u;
   let soot = (o.skinMeta >> 12u) & 63u;
+  let movingBody = ((o.skinMeta >> 18u) & 1u) != 0u;
 
   let uv = select(select(mp.xy, mp.yz, axis == 0u), mp.xz, axis == 1u);
   let dist = length(o.at - camera.at);
@@ -2205,6 +2207,20 @@ fn skinLocalLighting(p: vec3f, n: vec3f, night: f32) -> vec3f {
   let bounce = vec3f(0.09, 0.08, 0.07) * max(0.0, -dot(n, sunDir)) * (1.0 - night * 0.85);
   let flashBoost = vec3f(0.55, 0.68, 0.92) * camera.service.z;
 
+  // Contact shadows & ground ambient occlusion near ground level (y < 0.35) and wall-street creases
+  let sideMask = 1.0 - smoothstep(0.45, 0.85, nGeo.y);
+  let groundRise = smoothstep(-0.02, 0.36, o.at.y);
+  let groundContact = mix(0.54, 1.0, groundRise);
+  let underMask = smoothstep(-0.05, -0.75, nGeo.y) * (1.0 - smoothstep(0.02, 0.55, max(0.0, o.at.y)));
+  let underAO = 1.0 - underMask * 0.26;
+  let microAO = mix(1.0, clamp(0.86 + 0.28 * pat.b, 0.78, 1.0), texFade * 0.70);
+  let debrisAO = select(1.0, 1.0 - (1.0 - smoothstep(0.0, 0.28, max(0.0, o.at.y))) * 0.16, movingBody || fresh);
+  let rawAO = mix(1.0, groundContact, sideMask) * underAO * microAO * debrisAO;
+  let contactAO = select(1.0, clamp(rawAO, 0.35, 1.0), rawAO >= 0.0 && rawAO <= 2.0);
+  let directAO = mix(1.0, contactAO, 0.55);
+  let dynAO = mix(1.0, contactAO, 0.55);
+  let envAO = mix(1.0, contactAO, 0.75);
+
   let hvSum = sunDir + viewDir;
   let hvLen = length(hvSum);
   let halfV = select(n, hvSum / hvLen, hvLen > 1e-4);
@@ -2214,19 +2230,19 @@ fn skinLocalLighting(p: vec3f, n: vec3f, night: f32) -> vec3f {
   let specD = a2 / (3.14159 * denom * denom);
   let f0 = mix(vec3f(0.04), col, metal);
   let fresnel = f0 + (1.0 - f0) * pow(max(0.0, 1.0 - ndv), 5.0);
-  let directSpec = fresnel * specD * 0.35 * ndl * (0.08 + 0.92 * shadow) * sunCol;
+  let directSpec = fresnel * specD * 0.35 * ndl * (0.08 + 0.92 * shadow) * sunCol * directAO;
 
   var envRefl = vec3f(0.0);
   if (dynLights.cfg.y > 0.5) {
     let cube = textureSampleLevel(silverFace, linearSampler, reflect(-viewDir, n), rough * 4.0).rgb;
     if (dot(cube, cube) > 1e-5) {
-      envRefl = cube * fresnel * (1.0 - rough * 0.78);
+      envRefl = cube * fresnel * (1.0 - rough * 0.78) * envAO;
     }
   }
   let dyn = skinFirelight(o.at, n) + skinLocalLighting(o.at, n, night);
-  let dynSpec = fresnel * dyn * (0.35 + (1.0 - rough) * 1.1);
+  let dynSpec = fresnel * dyn * (0.35 + (1.0 - rough) * 1.1) * dynAO;
 
-  let diffuse = col * (1.0 - metal * 0.85) * (mix(hemiDay, hemiNight, night) + bounce + flashBoost + sunCol * ndl * (0.05 + 0.95 * shadow) + dyn);
+  let diffuse = col * (1.0 - metal * 0.85) * ((mix(hemiDay, hemiNight, night) + bounce + flashBoost) * contactAO + sunCol * ndl * (0.05 + 0.95 * shadow) * directAO + dyn * dynAO);
   let lit = clamp(diffuse + directSpec + envRefl + dynSpec + emit, vec3f(0.0), vec3f(64.0));
 
   let fog = 1.0 - exp(-dist * 0.0019);

@@ -14,7 +14,7 @@ This file is the living backlog for the **Aftershock Continual Graphics & Stabil
 
 ## Prioritized Backlog
 - [x] **Sky & Golden Hour Horizon Scattering**: Add warm Rayleigh/Mie sunset horizon gradient + low-sun atmospheric glow in `createSkyPipeline` (`runtime/draw.mjs`) synced to `cityFxSun.y`, matching the golden-hour sunlight on buildings.
-- [ ] **Contact Shadows / Ground Ambient Occlusion**: Add subtle height-based contact darkening near ground level (`y < 0.35`) and building-street creases in `runtime/render.mjs` and `runtime/draw.mjs` (`skin.pbr`) so walls, curbs, and debris feel deeply grounded.
+- [x] **Contact Shadows / Ground Ambient Occlusion**: Add subtle height-based contact darkening near ground level (`y < 0.35`) and building-street creases in `runtime/render.mjs` and `runtime/draw.mjs` (`skin.pbr`) so walls, curbs, and debris feel deeply grounded.
 - [ ] **PBR Wet Asphalt & Puddle Reflections in Storm**: Upgrade storm puddles in `runtime/render.mjs` and `runtime/draw.mjs` (`skin.pbr`) with rain-ripple normal perturbation animated by `camera.time` so wet streets shimmer dynamically during storms.
 - [ ] **Screen-Space / Distance Fog Height Falloff**: Upgrade linear exponential fog in `runtime/render.mjs`, `runtime/draw.mjs` (`skin.pbr`, `water`), and `runtime/glb.mjs` to height-attenuated atmospheric haze (thicker near street level, crisper upper skyline, tinted toward the sun direction).
 - [ ] **Bloom Threshold & Soft-Knee Tuning**: Refine `brightKnee` in `createPostPipeline` (`runtime/draw.mjs`) with a smooth quadratic soft knee and separate emissive/headlight/fire glow preservation so bright daytime skies don't wash out while night headlights, neon signs, and explosions pop.
@@ -30,3 +30,4 @@ This file is the living backlog for the **Aftershock Continual Graphics & Stabil
 | Date | Item | Commit | Tests | Browser Check |
 | :--- | :--- | :--- | :--- | :--- |
 | 2026-12-17 | Sky & Golden Hour Horizon Scattering | pending | 41 passed, 0 failed | 0 GPU/404 errors (60 FPS) |
+| 2026-12-17 | Contact Shadows / Ground Ambient Occlusion | feat(auto): add ground contact AO in render.mjs and skin.pbr | 41 passed, 0 failed | 0 GPU/console errors, 0 runtime 404s (101 FPS) |

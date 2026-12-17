@@ -499,7 +499,8 @@ export function compose(tool, prelude, resources) {
   let gmul = select(1.0, bitcast<f32>(o.grain), o.grain != 0u);
   let pat = textureSample(patinaMap, repeatSampler, o.at.xz * 0.65, 7).rgb;
   let col = o.colour * gmul * (0.76 + 0.48 * pat.g);
-  let lit = col * mix(0.42 + 0.95 * sun, 0.12 + 0.10 * sun, night);
+  let screeAO = select(1.0, mix(0.68, 1.0, smoothstep(-0.02, 0.35, o.at.y)), o.at.y >= -1000.0 && o.at.y <= 10000.0);
+  let lit = col * mix(0.42 + 0.95 * sun, 0.12 + 0.10 * sun, night) * screeAO;
   let dist = length(o.at - camera.at);
   let fog = 1.0 - exp(-dist * 0.0020);
   let skyCol = mix(vec3f(0.45, 0.62, 0.82), vec3f(0.04, 0.07, 0.13), night);
@@ -640,6 +641,20 @@ export function compose(tool, prelude, resources) {
   let bounce = vec3f(0.09, 0.08, 0.07) * max(0.0, -dot(n, sunDir)) * (1.0 - night * 0.85);
   let flashBoost = vec3f(0.55, 0.68, 0.92) * camera.service.z;
 
+  // Contact shadows & ground ambient occlusion near ground level (y < 0.35) and wall-street creases
+  let sideMask = 1.0 - smoothstep(0.45, 0.85, nGeo.y);
+  let groundRise = smoothstep(-0.02, 0.36, o.at.y);
+  let groundContact = mix(0.54, 1.0, groundRise);
+  let underMask = smoothstep(-0.05, -0.75, nGeo.y) * (1.0 - smoothstep(0.02, 0.55, max(0.0, o.at.y)));
+  let underAO = 1.0 - underMask * 0.26;
+  let microAO = mix(1.0, clamp(0.86 + 0.28 * pat.b, 0.78, 1.0), texFade * 0.70);
+  ${hasBase ? `let debrisAO = 1.0 - (1.0 - smoothstep(0.0, 0.28, max(0.0, o.at.y))) * 0.16;` : `let debrisAO = 1.0;`}
+  let rawAO = mix(1.0, groundContact, sideMask) * underAO * microAO * debrisAO;
+  let contactAO = select(1.0, clamp(rawAO, 0.35, 1.0), rawAO >= 0.0 && rawAO <= 2.0);
+  let directAO = mix(1.0, contactAO, 0.55);
+  let dynAO = mix(1.0, contactAO, 0.55);
+  let envAO = mix(1.0, contactAO, 0.75);
+
   let hvSum = sunDir + viewDir;
   let hvLen = length(hvSum);
   let halfV = select(n, hvSum / hvLen, hvLen > 1e-4);
@@ -649,12 +664,12 @@ export function compose(tool, prelude, resources) {
   let specD = a2 / (3.14159 * denom * denom);
   let f0 = mix(vec3f(0.04), col, metal);
   let fresnel = f0 + (1.0 - f0) * pow(max(0.0, 1.0 - ndv), 5.0);
-  let directSpec = fresnel * specD * 0.35 * ndl * (0.08 + 0.92 * shadow) * sunCol;
-  let envRefl = silverTrace(o.at, reflect(-viewDir, n), rough).rgb * fresnel * (1.0 - rough * 0.78);
+  let directSpec = fresnel * specD * 0.35 * ndl * (0.08 + 0.92 * shadow) * sunCol * directAO;
+  let envRefl = silverTrace(o.at, reflect(-viewDir, n), rough).rgb * fresnel * (1.0 - rough * 0.78) * envAO;
   let dyn = firelight(o.at, n) + localLighting(o.at, n);
-  let dynSpec = fresnel * dyn * (0.35 + (1.0 - rough) * 1.1);
+  let dynSpec = fresnel * dyn * (0.35 + (1.0 - rough) * 1.1) * dynAO;
 
-  let diffuse = col * (1.0 - metal * 0.85) * (mix(hemiDay, hemiNight, night) + bounce + flashBoost + sunCol * ndl * (0.05 + 0.95 * shadow) + dyn);
+  let diffuse = col * (1.0 - metal * 0.85) * ((mix(hemiDay, hemiNight, night) + bounce + flashBoost) * contactAO + sunCol * ndl * (0.05 + 0.95 * shadow) * directAO + dyn * dynAO);
   let lit = clamp(diffuse + directSpec + envRefl + dynSpec + emit, vec3f(0.0), vec3f(64.0));
 
   let fog = 1.0 - exp(-dist * 0.0019);
