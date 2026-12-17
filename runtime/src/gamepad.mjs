@@ -29,6 +29,10 @@ export function createGamepadController({ camState, s, weapCtrl, el, showToast }
         camState.padMove = null;
         camState.padFire = false;
         camState.padAlt = false;
+        camState.padJump = false;
+        camState.padCrouch = false;
+        camState.padUse = false;
+        camState.padReload = false;
         showToast?.("Gamepad disconnected");
       }
       return;
