@@ -1994,6 +1994,24 @@ fn degenVOut() -> VOut {
 }
 
 fn skinHash(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453); }
+fn skinPuddleRing(uv: vec2f, t: f32, scale: f32, seedOff: vec2f) -> vec2f {
+  let rp = uv * scale;
+  let rcell = floor(rp);
+  let rf = fract(rp) - 0.5;
+  let rh1 = skinHash(rcell + seedOff);
+  let rh2 = skinHash(rcell + seedOff + vec2f(37.2, 17.9));
+  let rcenter = (vec2f(rh1, rh2) - 0.5) * 0.26;
+  let rdelta = rf - rcenter;
+  let rd = length(rdelta);
+  let rage = fract(t + rh1 * 1.73 + rh2 * 0.91);
+  let rrad = rage * 0.28;
+  let ringD = abs(rd - rrad);
+  let ringEnv = (1.0 - smoothstep(0.0, 0.085, ringD)) * (1.0 - rage) * smoothstep(0.0, 0.08, rage);
+  let edgeFade = 1.0 - smoothstep(0.36, 0.49, max(abs(rf.x), abs(rf.y)));
+  let rwave = sin((rd - rrad) * 58.0) * ringEnv * edgeFade;
+  let rdir = select(vec2f(0.0), rdelta / rd, rd > 1e-4);
+  return rdir * rwave;
+}
 fn skinNoise(p: vec2f) -> f32 {
   let i = floor(p);
   let f = fract(p);
@@ -2183,11 +2201,30 @@ fn skinLocalLighting(p: vec3f, n: vec3f, night: f32) -> vec3f {
   var n = normalize(nGeo + (tAxis * (rel.r * 2.0 - 1.0) + bAxis * (rel.g * 2.0 - 1.0)) * bumpStr);
 
   if (dynLights.cfg.w > 0.01 && nGeo.y > 0.82 && mat != 10u) {
+    let wet = clamp(dynLights.cfg.w, 0.0, 1.0);
     let pNoise = skinNoise(mp.xz * 0.11) * 0.65 + skinNoise(mp.xz * 0.34) * 0.35;
-    let wetMask = smoothstep(0.36, 0.62, pNoise) * dynLights.cfg.w;
-    col *= 1.0 - wetMask * 0.24;
-    rough = mix(rough, 0.06, wetMask);
-    n = normalize(mix(n, nGeo, wetMask * 0.88));
+    let dampMask = wet * mix(0.42, 0.82, smoothstep(0.18, 0.44, pNoise));
+    let puddleMask = smoothstep(0.36, 0.62, pNoise) * wet;
+    col *= 1.0 - dampMask * 0.16 - puddleMask * 0.18;
+    rough = mix(rough, mix(0.30, 0.18, dampMask), dampMask * 0.65);
+    rough = mix(rough, 0.045, puddleMask);
+    var nWet = normalize(mix(n, nGeo, clamp(dampMask * 0.32 + puddleMask * 0.90, 0.0, 0.94)));
+    let rippleFade = (1.0 - smoothstep(14.0, 52.0, dist)) * smoothstep(0.12, 0.55, puddleMask);
+    if (rippleFade > 0.005) {
+      let safeT = select(0.0, camera.time - 1000.0 * floor(camera.time * 0.001), camera.time >= -1e6 && camera.time <= 1e6);
+      let r1 = skinPuddleRing(mp.xz, safeT * 1.15, 1.9, vec2f(0.0, 0.0));
+      let uvRot = vec2f(mp.x * 0.8 - mp.z * 0.6, mp.x * 0.6 + mp.z * 0.8);
+      let r2 = skinPuddleRing(uvRot, safeT * 1.45, 2.85, vec2f(19.3, 47.1));
+      let windWave = vec2f(
+        cos(mp.x * 11.0 + mp.z * 6.0 - safeT * 5.2),
+        sin(mp.z * 12.0 - mp.x * 5.0 - safeT * 4.7)
+      ) * 0.045;
+      let ripple = (r1 + r2 * 0.8 + windWave) * (0.24 * rippleFade);
+      let nRipple = nWet + (tAxis * ripple.x + bAxis * ripple.y);
+      let nRipLen = length(nRipple);
+      nWet = select(nGeo, nRipple / nRipLen, nRipLen > 1e-4 && nRipLen < 1e4);
+    }
+    n = nWet;
   }
 
   let toEye = camera.at - o.at;

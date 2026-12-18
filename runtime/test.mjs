@@ -29,7 +29,7 @@ const err = msg => { failed++; console.error(`  [FAIL] ${msg}`); };
 console.log("1. Syntax checking runtime ES modules...");
 const jsFiles = [
   "main.js", "draw.mjs", "glb.mjs", "gpu.mjs", "loader.mjs",
-  "render.mjs", "scheduler.mjs", "server.mjs", "stubs.mjs", "verify.mjs", "test.mjs",
+  "render.mjs", "scheduler.mjs", "server.mjs", "stubs.mjs", "verify.mjs", "verify_webgpu.mjs", "test.mjs",
   ...fs.readdirSync(path.join(runtimeDir, "src")).filter(f => f.endsWith(".mjs")).map(f => path.join("src", f)),
 ];
 for (const rel of jsFiles) {
