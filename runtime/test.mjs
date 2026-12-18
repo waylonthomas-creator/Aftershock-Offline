@@ -14,7 +14,7 @@ import { parseWorld, loadWorld } from "./loader.mjs";
 import { installStubs, loadGlobals, declareGlobals } from "./stubs.mjs";
 import { Host, installGlobal } from "./gpu.mjs";
 import { Scheduler } from "./scheduler.mjs";
-import { compose } from "./render.mjs";
+import { compose, buildHeightFogWgsl } from "./render.mjs";
 import { parseGLB } from "./glb.mjs";
 
 const runtimeDir = path.dirname(fileURLToPath(import.meta.url));
@@ -215,6 +215,20 @@ try {
     ok("uploadDynLights filters NaN/invalid lights");
   } else {
     err("uploadDynLights failed to filter NaN light");
+  }
+  const fogWgsl = buildHeightFogWgsl("testFogHaze", { returnVec4: true });
+  const glbSrc = fs.readFileSync(path.join(runtimeDir, "glb.mjs"), "utf8");
+  if (
+    fogWgsl.includes("fn testFogHaze(") &&
+    fogWgsl.includes("heightScale") &&
+    fogWgsl.includes("fogSunDir") &&
+    drawSrc.includes('buildHeightFogWgsl("waterFogHaze"') &&
+    drawSrc.includes('buildHeightFogWgsl("skinFogHaze")') &&
+    glbSrc.includes('buildHeightFogWgsl("carFogHaze"')
+  ) {
+    ok("height-attenuated sun-tinted fog wired in render.mjs, draw.mjs (water & skin.pbr), and glb.mjs");
+  } else {
+    err("height-attenuated fog helper missing in one or more shader modules");
   }
 } catch (e) {
   err(`skin pipeline check: ${e.message}`);

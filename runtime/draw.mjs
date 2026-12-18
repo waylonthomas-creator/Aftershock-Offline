@@ -6,6 +6,7 @@
  * GPUPipelineLayout and matching GPUBindGroups (never exceeding WebGPU's
  * per-stage storage buffer limits or mismatching layout:"auto").
  */
+import { buildHeightFogWgsl } from "./render.mjs";
 
 /**
  * Generate seamless tileable 256x256x8 procedural HD PBR atlases:
@@ -968,6 +969,8 @@ fn waveH(p: vec2f, t: f32) -> f32 {
   return (a + b + c + d + e) * water.waveAmp;
 }
 
+${buildHeightFogWgsl("waterFogHaze", { maxFogDay: 0.78, maxFogStorm: 0.88, compressColor: true })}
+
 @fragment fn fs_water(o: VOut) -> @location(0) vec4f {
   let t = camera.time;
   let p = o.at.xz;
@@ -1030,10 +1033,7 @@ fn waveH(p: vec2f, t: f32) -> f32 {
 
   var col = mix(bodyCol, refl, fresnel * 0.80) + sunCol * spec + dynShimmer;
   col = mix(col, vec3f(0.86, 0.92, 0.96), foam * 0.48);
-  let dist = length(o.at - camera.at);
-  let fog = 1.0 - exp(-dist * 0.0018);
-  let skyFog = mix(vec3f(0.45, 0.62, 0.82), vec3f(0.04, 0.07, 0.13), night);
-  col = pow(clamp(mix(col, skyFog, fog * 0.72), vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2));
+  col = pow(clamp(waterFogHaze(col, o.at), vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2));
   return vec4f(col, 0.93);
 }
 `;
@@ -2025,6 +2025,7 @@ fn skinNoise(p: vec2f) -> f32 {
 fn skinAces(x: vec3f) -> vec3f {
   return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
 }
+${buildHeightFogWgsl("skinFogHaze")}
 fn skinSunlit(p: vec3f, n: vec3f) -> f32 {
   let sunDir = normalize(cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0));
   let ndlRaw = max(0.0, dot(n, sunDir));
@@ -2281,10 +2282,7 @@ fn skinLocalLighting(p: vec3f, n: vec3f, night: f32) -> vec3f {
 
   let diffuse = col * (1.0 - metal * 0.85) * ((mix(hemiDay, hemiNight, night) + bounce + flashBoost) * contactAO + sunCol * ndl * (0.05 + 0.95 * shadow) * directAO + dyn * dynAO);
   let lit = clamp(diffuse + directSpec + envRefl + dynSpec + emit, vec3f(0.0), vec3f(64.0));
-
-  let fog = 1.0 - exp(-dist * 0.0019);
-  let skyCol = mix(vec3f(0.45, 0.62, 0.82), vec3f(0.04, 0.07, 0.13), night);
-  return vec4f(pow(max(vec3f(0.0), skinAces(mix(lit, skyCol, fog * 0.65))), vec3f(1.0 / 2.2)), 1.0);
+  return vec4f(pow(max(vec3f(0.0), skinAces(skinFogHaze(lit, o.at))), vec3f(1.0 / 2.2)), 1.0);
 }
 `;
   const mod = device.createShaderModule({ label: "skin.pbr", code });

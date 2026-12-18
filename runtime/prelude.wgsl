@@ -411,13 +411,33 @@ fn project(p: vec3f, cam: Camera) -> vec4f {
   return vec4f(ndc.x * .5 + .5, .5 - ndc.y * .5, ndc.z, c.w);
 }
 fn aerial(rgb: vec3f, at: vec3f) -> vec3f {
-  let dist = length(at - camera.at);
-  let dark = nightfall();
-  let cover = cloudCover();
-  let density = mix(0.0014, 0.0032, cover) * mix(1.0, 0.72, dark);
-  let haze = min(0.62, 1.0 - exp(-max(0.0, dist - 28.0) * density));
-  let dayFog = mix(vec3f(0.54, 0.68, 0.84), vec3f(0.42, 0.48, 0.56), cover);
-  let nightFog = vec3f(0.024, 0.036, 0.062);
+  let fogDelta = at - camera.at;
+  let fogDist = length(fogDelta);
+  let safeDist = select(0.0, min(fogDist, 2500.0), fogDist >= 0.0 && fogDist < 1e6);
+  if (safeDist <= 28.0) { return rgb; }
+  let fogViewDir = fogDelta / fogDist;
+  let sunRaw = cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0);
+  let sunRawLen = length(sunRaw);
+  let fogSunDir = select(vec3f(0.45, 0.82, -0.35), sunRaw / sunRawLen, sunRawLen > 1e-4 && sunRawLen < 1e4);
+  let dark = clamp(select(0.0, nightfall(), nightfall() >= 0.0 && nightfall() <= 1e4), 0.0, 1.0);
+  let cover = clamp(max(cloudCover(), select(0.0, camera.service.y, camera.service.y >= 0.0 && camera.service.y <= 1e4)), 0.0, 1.0);
+  let hFall = 0.024;
+  let camY = select(0.0, clamp(camera.at.y, -6.0, 300.0), camera.at.y >= -1e5 && camera.at.y <= 1e5);
+  let atY = select(0.0, clamp(at.y, -6.0, 300.0), at.y >= -1e5 && at.y <= 1e5);
+  let h0 = camY * hFall;
+  let h1 = atY * hFall;
+  let dh = h1 - h0;
+  let avgH = select((exp(-h0) - exp(-h1)) / dh, exp(-0.5 * (h0 + h1)), abs(dh) < 1e-4);
+  let heightScale = 0.22 + 0.92 * clamp(avgH, 0.0, 1.25);
+  let density = mix(0.0015, 0.0030, cover) * mix(1.0, 0.78, dark);
+  let haze = clamp((1.0 - exp(-max(0.0, safeDist - 28.0) * density * heightScale)) * mix(0.66, 0.80, cover), 0.0, 0.85);
+  let fogSunCos = clamp(dot(fogViewDir, fogSunDir), 0.0, 1.0);
+  let fogLowSun = (1.0 - smoothstep(0.14, 0.58, fogSunDir.y)) * (1.0 - dark) * (1.0 - cover * 0.82);
+  let clearFog = mix(vec3f(0.46, 0.62, 0.82), vec3f(0.84, 0.54, 0.32), fogLowSun * 0.80);
+  let sunTint = mix(vec3f(0.75, 0.66, 0.50), vec3f(0.95, 0.58, 0.28), fogLowSun);
+  let sunScatter = sunTint * (0.18 * pow(fogSunCos, 2.0) + 0.28 * pow(fogSunCos, 6.0)) * (1.0 - dark * 0.94) * (1.0 - cover * 0.82);
+  let dayFog = mix(clearFog + sunScatter, vec3f(0.26, 0.31, 0.38), cover * 0.85);
+  let nightFog = vec3f(0.024, 0.036, 0.062) + vec3f(0.04, 0.06, 0.11) * pow(fogSunCos, 4.0) * 0.22 * (1.0 - cover * 0.75);
   let fogCol = mix(dayFog, nightFog, dark);
   return mix(rgb, fogCol, haze);
 }

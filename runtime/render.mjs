@@ -19,6 +19,52 @@
  * `count()` is the pass's live row count.
  */
 
+/**
+ * Generate a NaN/Inf-guarded WGSL height-attenuated atmospheric haze helper.
+ * Assumes `camera: Camera` (`at`, `service` x=night, y=storm, z=flash) and `cityFxSun: array<vec4f>`.
+ */
+export function buildHeightFogWgsl(fnName, { maxFogDay = 0.74, maxFogStorm = 0.86, compressColor = false, returnVec4 = false } = {}) {
+  const retTy = returnVec4 ? "vec4f" : "vec3f";
+  const colorExpr = compressColor ? "fogColor / (vec3f(1.0) + max(vec3f(0.0), fogColor) * 0.35)" : "fogColor";
+  const retZero = returnVec4 ? "vec4f(lit, 0.0)" : "lit";
+  const retOut = returnVec4 ? "vec4f(mix(lit, finalFogCol, fogAmt), fogAmt)" : "mix(lit, finalFogCol, fogAmt)";
+  return `fn ${fnName}(lit: vec3f, at: vec3f) -> ${retTy} {
+  let fogDelta = at - camera.at;
+  let fogDist = length(fogDelta);
+  let safeDist = select(0.0, min(fogDist, 2500.0), fogDist >= 0.0 && fogDist < 1e6);
+  if (safeDist <= 0.001) { return ${retZero}; }
+  let fogViewDir = fogDelta / fogDist;
+  let sunRaw = cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0);
+  let sunRawLen = length(sunRaw);
+  let fogSunDir = select(vec3f(0.45, 0.82, -0.35), sunRaw / sunRawLen, sunRawLen > 1e-4 && sunRawLen < 1e4);
+  let fogNight = clamp(select(0.0, camera.service.x, camera.service.x >= 0.0 && camera.service.x <= 1e4), 0.0, 1.0);
+  let fogStorm = clamp(select(0.0, camera.service.y, camera.service.y >= 0.0 && camera.service.y <= 1e4), 0.0, 1.0);
+  let fogFlash = clamp(select(0.0, camera.service.z, camera.service.z >= 0.0 && camera.service.z <= 1e4), 0.0, 1.0);
+  let hFall = 0.024;
+  let camY = select(0.0, clamp(camera.at.y, -6.0, 300.0), camera.at.y >= -1e5 && camera.at.y <= 1e5);
+  let atY = select(0.0, clamp(at.y, -6.0, 300.0), at.y >= -1e5 && at.y <= 1e5);
+  let h0 = camY * hFall;
+  let h1 = atY * hFall;
+  let dh = h1 - h0;
+  let avgH = select((exp(-h0) - exp(-h1)) / dh, exp(-0.5 * (h0 + h1)), abs(dh) < 1e-4);
+  let heightScale = 0.22 + 0.92 * clamp(avgH, 0.0, 1.25);
+  let baseDensity = mix(0.0020, 0.0031, fogStorm) * mix(1.0, 0.85, fogNight);
+  let fogMax = mix(${maxFogDay.toFixed(2)}, ${maxFogStorm.toFixed(2)}, fogStorm);
+  let fogAmt = clamp((1.0 - exp(-safeDist * baseDensity * heightScale)) * fogMax, 0.0, 1.0);
+  let fogSunCos = clamp(dot(fogViewDir, fogSunDir), 0.0, 1.0);
+  let fogLowSun = (1.0 - smoothstep(0.14, 0.58, fogSunDir.y)) * (1.0 - fogNight) * (1.0 - fogStorm * 0.82);
+  let clearFog = mix(vec3f(0.40, 0.58, 0.82), vec3f(0.86, 0.52, 0.28), fogLowSun * 0.82);
+  let sunTint = mix(vec3f(0.82, 0.72, 0.55), vec3f(1.08, 0.62, 0.28), fogLowSun);
+  let sunScatter = sunTint * (0.20 * pow(fogSunCos, 2.0) + 0.34 * pow(fogSunCos, 6.0)) * (1.0 - fogNight * 0.94) * (1.0 - fogStorm * 0.82);
+  let stormFog = vec3f(0.15, 0.18, 0.24) + vec3f(0.32, 0.42, 0.62) * fogFlash * 0.45;
+  let nightFog = vec3f(0.032, 0.055, 0.105) + vec3f(0.05, 0.08, 0.14) * pow(fogSunCos, 4.0) * 0.25 * (1.0 - fogStorm * 0.75);
+  let dayFog = mix(clearFog + sunScatter, stormFog, fogStorm * 0.88);
+  let fogColor = mix(dayFog, nightFog, fogNight);
+  let finalFogCol = ${colorExpr};
+  return ${retOut};
+}`;
+}
+
 /** The engine's uniform blocks, laid out to match Camera / Lens in the prelude. */
 export function cameraBuffer(camera, lens) {
   const b = new ArrayBuffer(160);
@@ -477,6 +523,9 @@ export function compose(tool, prelude, resources) {
       const hasBase = members.some(m => m.name === "base");
       const isFronds = members.some(m => m.name === "baseG") && members.some(m => m.name === "gradeG") && members.some(m => m.name === "uv");
       const isScree = members.some(m => m.name === "colour") && members.some(m => m.name === "grain") && hasAt;
+      if (isFronds || isScree || (hasKey && hasNx && hasAt)) {
+        glue.push(buildHeightFogWgsl(`fogHaze_${fn}`));
+      }
       if (isFronds) {
         glue.push(`@fragment fn frag_${fn}(o: VertexOutput) -> @location(0) vec4f {
   let b = blade(o.uv, o.gradeG.x);
@@ -487,10 +536,7 @@ export function compose(tool, prelude, resources) {
   let dayLit = o.baseG * shade;
   let nightLit = o.baseG * (0.08 + 0.07 * b.y);
   let lit = mix(dayLit, nightLit, night);
-  let dist = length(o.at - camera.at);
-  let fog = 1.0 - exp(-dist * 0.0020);
-  let skyCol = mix(vec3f(0.45, 0.62, 0.82), vec3f(0.04, 0.07, 0.13), night);
-  return vec4f(pow(aces(mix(lit, skyCol, fog * 0.65)), vec3f(1.0 / 2.2)), 1.0);
+  return vec4f(pow(max(vec3f(0.0), aces(fogHaze_${fn}(lit, o.at))), vec3f(1.0 / 2.2)), 1.0);
 }`);
       } else if (isScree) {
         glue.push(`@fragment fn frag_${fn}(o: VertexOutput) -> @location(0) vec4f {
@@ -501,10 +547,7 @@ export function compose(tool, prelude, resources) {
   let col = o.colour * gmul * (0.76 + 0.48 * pat.g);
   let screeAO = select(1.0, mix(0.68, 1.0, smoothstep(-0.02, 0.35, o.at.y)), o.at.y >= -1000.0 && o.at.y <= 10000.0);
   let lit = col * mix(0.42 + 0.95 * sun, 0.12 + 0.10 * sun, night) * screeAO;
-  let dist = length(o.at - camera.at);
-  let fog = 1.0 - exp(-dist * 0.0020);
-  let skyCol = mix(vec3f(0.45, 0.62, 0.82), vec3f(0.04, 0.07, 0.13), night);
-  return vec4f(pow(aces(mix(lit, skyCol, fog * 0.65)), vec3f(1.0 / 2.2)), 1.0);
+  return vec4f(pow(max(vec3f(0.0), aces(fogHaze_${fn}(lit, o.at))), vec3f(1.0 / 2.2)), 1.0);
 }`);
       } else if (hasKey && hasNx && hasAt) {
         // Full HD PBR material shading for fixed / moving / trims using patinaMap & reliefMap!
@@ -709,10 +752,7 @@ export function compose(tool, prelude, resources) {
 
   let diffuse = col * (1.0 - metal * 0.85) * ((mix(hemiDay, hemiNight, night) + bounce + flashBoost) * contactAO + sunCol * ndl * (0.05 + 0.95 * shadow) * directAO + dyn * dynAO);
   let lit = clamp(diffuse + directSpec + envRefl + dynSpec + emit, vec3f(0.0), vec3f(64.0));
-
-  let fog = 1.0 - exp(-dist * 0.0019);
-  let skyCol = mix(vec3f(0.45, 0.62, 0.82), vec3f(0.04, 0.07, 0.13), night);
-  return vec4f(pow(max(vec3f(0.0), aces(mix(lit, skyCol, fog * 0.65))), vec3f(1.0 / 2.2)), 1.0);
+  return vec4f(pow(max(vec3f(0.0), aces(fogHaze_${fn}(lit, o.at))), vec3f(1.0 / 2.2)), 1.0);
 }`);
       } else {
         const keyBlock = hasKey ? `

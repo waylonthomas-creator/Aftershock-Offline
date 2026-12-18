@@ -6,6 +6,7 @@
  * PBR metallic-roughness + clearcoat sheen), auto-grounds & scales to real-world
  * vehicle dimensions (~4.6 m), and renders with Aftershock's sun, shadows, & sky.
  */
+import { buildHeightFogWgsl } from "./render.mjs";
 
 // ---- Minimal 4x4 column-major matrix helpers ----
 function mat4Identity() {
@@ -308,6 +309,8 @@ fn carShadow(wp: vec3f, n: vec3f) -> f32 {
   return select(1.0, 0.25 + 0.75 * (s * 0.25), inB);
 }
 
+${buildHeightFogWgsl("carFogHaze", { returnVec4: true })}
+
 @fragment
 fn fs_car(i: Vout) -> @location(0) vec4f {
   let texCol = textureSample(baseTex, baseSamp, i.uv);
@@ -376,21 +379,25 @@ fn fs_car(i: Vout) -> @location(0) vec4f {
   let diff = albedo * (1.0 - met * 0.85) * (amb + sunCol * ndl + dyn) * ao;
   let refl = envCol * (fresnel * (1.15 - rough * 0.65) + 0.18 * (1.0 - rough)) * ao;
   var col = diff + refl + sunCol * (fresnel * spec + vec3f(clearcoat)) + fresnel * dyn * 0.6;
+  let fogged = carFogHaze(col, i.world);
+  col = fogged.rgb;
+  let fogAmt = fogged.a;
 
   // ACES filmic tone-map on lit body before adding HDR automotive lamps
   let a = col * (2.51 * col + 0.03);
   let b = col * (2.43 * col + 0.59) + 0.14;
   var outCol = pow(clamp(a / b, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2));
 
-  // HDR emissive lamps (headlights on +Z at night, taillights/brake lights on -Z)
+  // HDR emissive lamps (headlights on +Z at night, taillights/brake lights on -Z), softly attenuated by distance haze
+  let lampVis = 1.0 - fogAmt * 0.55;
   let braking = car.emissive.w;
   let lampBand = smoothstep(0.35, 0.55, i.localPos.y) * (1.0 - smoothstep(0.95, 1.25, i.localPos.y));
   let sidePair = smoothstep(0.32, 0.58, abs(i.localPos.x)) * (1.0 - smoothstep(0.88, 1.05, abs(i.localPos.x)));
   let frontLamp = smoothstep(1.75, 2.08, i.localPos.z) * lampBand * sidePair * (0.25 + 1.55 * max(night, car.pbr.w));
   let rearLamp = smoothstep(1.75, 2.08, -i.localPos.z) * lampBand * sidePair * (0.20 + 0.70 * night + 1.85 * braking);
-  outCol += car.emissive.rgb * (1.2 + night * 1.8);
-  outCol += vec3f(1.55, 1.48, 1.28) * frontLamp;
-  outCol += vec3f(1.85, 0.12, 0.08) * rearLamp;
+  outCol += car.emissive.rgb * (1.2 + night * 1.8) * lampVis;
+  outCol += vec3f(1.55, 1.48, 1.28) * frontLamp * lampVis;
+  outCol += vec3f(1.85, 0.12, 0.08) * rearLamp * lampVis;
 
   return vec4f(outCol, clamp(alpha, 0.25, 1.0));
 }
