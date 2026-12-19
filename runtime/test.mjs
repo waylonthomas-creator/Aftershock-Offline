@@ -249,6 +249,32 @@ try {
   } else {
     err("soft-knee bloom / HDR emissive wiring check failed");
   }
+
+  // Verify armedFlight stride-12 parsing for rocket & missile exhaust lights
+  const af = new Float32Array(12 * 10);
+  // Row 0: unguided flying rocket (type=0, part=0, heat=-1) flying +X at [10, 4, -5]
+  af.set([10, 4, -5, 12, 50, 0, 0, 0, 0, -1, 0, 0], 0);
+  // Rows 1..7: 7-row guided missile (type=0, part=1..7, heat=1, gas=0.9) at [20, 8, 2]
+  for (let j = 1; j <= 7; j++) {
+    af.set([20, 8, 2, 18, 0, 0, -1, 0, 0.9, 1, 0, j], j * 12);
+  }
+  // Row 8: unlaunched wing missile (type=0, part=1, heat=-0.03) -> must skip
+  af.set([12, 5, 0, 0, 1, 0, 0, 0, 0, -0.03, 0, 1], 8 * 12);
+  // Row 9: non-rocket jet / NaN guard -> must skip
+  af.set([15, 6, 0, 5, 1, 0, 0, 0, 1, 0, 4, 11], 9 * 12);
+  const rLights = drawMod.collectRocketLights(af, 10, { camPos: [0, 2, 0], time: 1.5 });
+  if (
+    rLights.length === 2 &&
+    Math.abs(rLights[0].pos[0] - 9.25) < 1e-4 &&
+    Math.abs(rLights[1].pos[2] - 3.75) < 1e-4 &&
+    rLights[0].color[0] === 1 && rLights[0].color[1] > 0.45 && rLights[0].intensity > 3 &&
+    mainSrc.includes("collectRocketLights") &&
+    mainSrc.includes('mod("ordnance")?.buffers?.armedFlight')
+  ) {
+    ok("collectRocketLights parses stride-12 armedFlight rockets & filters unlaunched/non-rockets");
+  } else {
+    err(`collectRocketLights mismatch: got ${rLights.length} lights`);
+  }
 } catch (e) {
   err(`skin pipeline check: ${e.message}`);
 }

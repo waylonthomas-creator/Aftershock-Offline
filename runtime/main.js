@@ -8,7 +8,7 @@ import { Host, installGlobal } from "./gpu.mjs";
 import { Scheduler } from "./scheduler.mjs";
 import { compose } from "./render.mjs";
 import {
-  buildBindGroups, uploadCamera, uploadHiddenBodies, uploadDynLights,
+  buildBindGroups, uploadCamera, uploadHiddenBodies, uploadDynLights, collectRocketLights,
   createCubeEnvPipelines, uploadCubeFaceCamera,
   createPipeline, createShadowPipeline,
   createWaterPipeline, createGravelPipeline, createSkyPipeline, createPortalPipeline,
@@ -402,7 +402,7 @@ async function boot() {
       const fl = mod("bursts")?.buffers?.flashes;
       if (fl) {
         const flashCnt = Math.min(8, fl[0] | 0);
-        for (let j = 0; j < flashCnt && activeLights.length < 16; j++) {
+        for (let j = 0; j < flashCnt && activeLights.length < 14; j++) {
           const q = 4 + j * 8;
           const rad = fl[q + 3], pwr = fl[q + 4], cold = fl[q + 5] > 0.5;
           if (rad > 0.2 && pwr > 0.02) {
@@ -414,8 +414,24 @@ async function boot() {
             });
           }
         }
-        for (const b of [1792, 1800]) {
-          if (activeLights.length >= 18) break;
+      }
+      const rocketLights = collectRocketLights(
+        mod("ordnance")?.buffers?.armedFlight,
+        ordnanceThing?.ordnance?.count,
+        {
+          camPos: cam.at,
+          maxLights: Math.max(0, 20 - activeLights.length),
+          time: globalThis.time.now,
+          existingLights: activeLights,
+        }
+      );
+      if (rocketLights.length) activeLights.push(...rocketLights);
+      if (fl) {
+        const shadowCnt = Math.min(2, Math.max(0, fl[68] | 0));
+        for (let sIdx = 0; sIdx < shadowCnt && activeLights.length < 20; sIdx++) {
+          const vecIdx = fl[69 + sIdx] | 0;
+          if (vecIdx !== 448 && vecIdx !== 450) continue;
+          const b = vecIdx * 4;
           if (fl[b + 3] > 0.5 && fl[b + 4] > 0.05) {
             activeLights.push({
               pos: [fl[b], fl[b + 1], fl[b + 2]],

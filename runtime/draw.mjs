@@ -1589,6 +1589,84 @@ export function uploadDynLights(device, buffers, { lights = [], reflectionsOn = 
   return cnt;
 }
 
+/**
+ * Extract live orange exhaust point lights from ordnance's `armedFlight` buffer.
+ * Stride is 12 floats (3 vec4f) per row:
+ *   [0..2] pos, [3] age, [4..6] vel/dir, [7] bank, [8] gas, [9] heat, [10] type, [11] part
+ */
+export function collectRocketLights(armedFlight, count, {
+  camPos = null,
+  maxDist = 160,
+  maxLights = 6,
+  time = 0,
+  existingLights = null,
+} = {}) {
+  if (!armedFlight || !count || count <= 0 || maxLights <= 0) return [];
+  const totalRows = Math.min(count | 0, Math.floor(armedFlight.length / 12));
+  const maxDistSq = maxDist * maxDist;
+  const safeTime = Number.isFinite(time) ? time : 0;
+  const out = [];
+
+  for (let r = 0; r < totalRows && out.length < maxLights; r++) {
+    const i = r * 12;
+    const type = armedFlight[i + 10];
+    const part = Math.round(armedFlight[i + 11]);
+    // Skip non-rockets (outlets=2, aircrew=3, jet=4, charges=5) and secondary missile mesh rows (part 2..7).
+    if (!Number.isFinite(type) || !Number.isFinite(part) || type > 1.5 || (part !== 0 && part !== 1)) continue;
+
+    const heat = armedFlight[i + 9];
+    // Part 1 entries with negative heat (e.g. -0.03) are unlaunched wing-mounted missiles.
+    if (part === 1 && (!Number.isFinite(heat) || heat < 0)) continue;
+
+    const px = armedFlight[i + 0];
+    const py = armedFlight[i + 1];
+    const pz = armedFlight[i + 2];
+    const vx = armedFlight[i + 4];
+    const vy = armedFlight[i + 5];
+    const vz = armedFlight[i + 6];
+    if (!Number.isFinite(px + py + pz + vx + vy + vz)) continue;
+
+    if (camPos && Number.isFinite(camPos[0] + camPos[1] + camPos[2])) {
+      const cx = px - camPos[0], cy = py - camPos[1], cz = pz - camPos[2];
+      if (cx * cx + cy * cy + cz * cz > maxDistSq) continue;
+    }
+
+    const speed = Math.hypot(vx, vy, vz);
+    const nx = speed > 1e-4 ? vx / speed : 0;
+    const ny = speed > 1e-4 ? vy / speed : 0;
+    const nz = speed > 1e-4 ? vz / speed : 0;
+    const tailOffset = part === 0 ? 0.75 : 1.75;
+    const lx = px - nx * tailOffset;
+    const ly = py - ny * tailOffset;
+    const lz = pz - nz * tailOffset;
+
+    // Avoid duplicating a flash light already emitted for the same missile by bursts.js.
+    if (existingLights?.length) {
+      let dup = false;
+      for (let k = 0; k < existingLights.length; k++) {
+        const e = existingLights[k]?.pos;
+        if (!e) continue;
+        const ex = lx - e[0], ey = ly - e[1], ez = lz - e[2];
+        if (ex * ex + ey * ey + ez * ez < 9.0) { dup = true; break; }
+      }
+      if (dup) continue;
+    }
+
+    const gas = armedFlight[i + 8];
+    const safeGas = Number.isFinite(gas) ? Math.max(0, Math.min(1.5, gas)) : 0.8;
+    const flicker = 0.88 + 0.12 * Math.sin(safeTime * 43 + r * 3.7);
+    const thrustScale = part === 0 ? 1.0 : (0.55 + 0.55 * safeGas);
+
+    out.push({
+      pos: [lx, ly, lz],
+      radius: part === 0 ? 24 : 28,
+      color: [1.0, 0.54, 0.16],
+      intensity: (part === 0 ? 5.2 : 5.6) * thrustScale * flicker,
+    });
+  }
+  return out;
+}
+
 const CUBE_FACES = [
   { forward: [ 1,  0,  0], up: [0, 1,  0], right: [ 0, 0, -1] }, // +X
   { forward: [-1,  0,  0], up: [0, 1,  0], right: [ 0, 0,  1] }, // -X
