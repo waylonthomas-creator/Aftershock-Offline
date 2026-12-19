@@ -223,12 +223,31 @@ try {
     fogWgsl.includes("heightScale") &&
     fogWgsl.includes("fogSunDir") &&
     drawSrc.includes('buildHeightFogWgsl("waterFogHaze"') &&
-    drawSrc.includes('buildHeightFogWgsl("skinFogHaze")') &&
+    drawSrc.includes('buildHeightFogWgsl("skinFogHaze"') &&
     glbSrc.includes('buildHeightFogWgsl("carFogHaze"')
   ) {
     ok("height-attenuated sun-tinted fog wired in render.mjs, draw.mjs (water & skin.pbr), and glb.mjs");
   } else {
     err("height-attenuated fog helper missing in one or more shader modules");
+  }
+  let postWritten = null;
+  const fakePostDev = { queue: { writeBuffer: (_buf, _off, data) => { postWritten = new Float32Array(data.buffer.slice(0)); } } };
+  drawMod.uploadPostParams(fakePostDev, { uniformBuf: {} }, { bloom: 1, night: NaN, width: 1280, height: 720 });
+  drawMod.uploadPostParams(fakePostDev, { uniformBuf: {} }, { bloom: 1, night: 0.75, width: 1280, height: 720 });
+  const renderSrc = fs.readFileSync(path.join(runtimeDir, "render.mjs"), "utf8");
+  const mainSrc = fs.readFileSync(path.join(runtimeDir, "main.js"), "utf8");
+  if (
+    postWritten &&
+    postWritten[6] === 0.75 &&
+    drawSrc.includes("fn brightKnee(c: vec3f, night: f32)") &&
+    drawSrc.includes("hdrGlow") &&
+    drawSrc.includes("hdrEmit") &&
+    renderSrc.includes("hdrEmit") &&
+    mainSrc.includes("night: nb")
+  ) {
+    ok("soft-knee bloom threshold, night factor, and HDR emissive preservation wired cleanly");
+  } else {
+    err("soft-knee bloom / HDR emissive wiring check failed");
   }
 } catch (e) {
   err(`skin pipeline check: ${e.message}`);

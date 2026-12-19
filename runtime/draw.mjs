@@ -1420,7 +1420,8 @@ struct PostParams {
   hurt: f32,
   time: f32,
   texelSize: vec2f,
-  pad: vec2f,
+  night: f32,
+  pad: f32,
 }
 @group(0) @binding(0) var<uniform> params: PostParams;
 @group(0) @binding(1) var sceneTex: texture_2d<f32>;
@@ -1447,33 +1448,46 @@ fn sanitize(c: vec3f) -> vec3f {
   return vec3f(r, g, b);
 }
 
-fn brightKnee(c: vec3f) -> vec3f {
+fn brightKnee(c: vec3f, night: f32) -> vec3f {
   let s = sanitize(c);
   let l = max(s.r, max(s.g, s.b));
-  let k = max(0.0, l - 0.85);
-  return s * (k / max(l, 1e-4));
+  let safeNight = clamp(select(0.0, night, night >= 0.0 && night <= 1e4), 0.0, 1.0);
+  // Higher threshold in daylight so bright skies/clouds (<= 1.0) don't wash out;
+  // lower quadratic soft knee at night so headlights, neon, and windows glow naturally.
+  let thresh = mix(1.06, 0.88, safeNight);
+  let knee = mix(0.10, 0.16, safeNight);
+  let soft = clamp(l - (thresh - knee), 0.0, 2.0 * knee);
+  let rq = (soft * soft) / max(4.0 * knee, 1e-4);
+  let kneeAmt = max(rq, max(0.0, l - thresh));
+  // Separate HDR emissive/headlight/fire glow preservation (> 1.02) with smooth compression
+  let hdrGlow = max(0.0, l - 1.02);
+  let weight = kneeAmt / (1.0 + kneeAmt * 0.14) + hdrGlow * 0.25 / (1.0 + hdrGlow * 0.18);
+  return min(s * (weight / max(l, 1e-4)), vec3f(6.0));
 }
 
 @fragment fn fs_post(v: PostOut) -> @location(0) vec4f {
   var col = sanitize(textureSample(sceneTex, sceneSampler, v.uv).rgb);
+  let safeNight = clamp(select(0.0, params.night, params.night >= 0.0 && params.night <= 1e4), 0.0, 1.0);
 
-  // Dual-radius 13-tap bloom on HDR emissives (> 0.85)
+  // Dual-radius 13-tap bloom with quadratic soft knee & HDR emissive preservation
   if (params.bloom > 0.001) {
     let t1 = params.texelSize * 2.2;
-    let t2 = params.texelSize * 5.5;
-    var b = brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f(-t1.x, -t1.y)).rgb);
-    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f( t1.x, -t1.y)).rgb);
-    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f(-t1.x,  t1.y)).rgb);
-    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f( t1.x,  t1.y)).rgb);
-    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f( t2.x,  0.0)).rgb) * 0.7;
-    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f(-t2.x,  0.0)).rgb) * 0.7;
-    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f( 0.0,  t2.y)).rgb) * 0.7;
-    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f( 0.0, -t2.y)).rgb) * 0.7;
-    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f(-t2.x, -t2.y)).rgb) * 0.5;
-    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f( t2.x, -t2.y)).rgb) * 0.5;
-    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f(-t2.x,  t2.y)).rgb) * 0.5;
-    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f( t2.x,  t2.y)).rgb) * 0.5;
-    col += (b / 8.8) * params.bloom * 0.42;
+    let t2 = params.texelSize * 5.8;
+    var b = brightKnee(col, safeNight);
+    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f(-t1.x, -t1.y)).rgb, safeNight);
+    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f( t1.x, -t1.y)).rgb, safeNight);
+    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f(-t1.x,  t1.y)).rgb, safeNight);
+    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f( t1.x,  t1.y)).rgb, safeNight);
+    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f( t2.x,  0.0)).rgb, safeNight) * 0.7;
+    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f(-t2.x,  0.0)).rgb, safeNight) * 0.7;
+    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f( 0.0,  t2.y)).rgb, safeNight) * 0.7;
+    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f( 0.0, -t2.y)).rgb, safeNight) * 0.7;
+    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f(-t2.x, -t2.y)).rgb, safeNight) * 0.5;
+    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f( t2.x, -t2.y)).rgb, safeNight) * 0.5;
+    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f(-t2.x,  t2.y)).rgb, safeNight) * 0.5;
+    b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f( t2.x,  t2.y)).rgb, safeNight) * 0.5;
+    let bloomGain = mix(0.38, 0.54, safeNight);
+    col += (b / 9.8) * params.bloom * bloomGain;
   }
 
   // Soft HDR highlight roll-off (no double gamma — scene shaders already output sRGB)
@@ -1532,9 +1546,10 @@ export function rebuildPostBindGroup(device, postState, sceneColorView) {
   });
 }
 
-export function uploadPostParams(device, postState, { bloom = 1, vignette = 1, hurt = 0, time = 0, width = 1280, height = 720 }) {
+export function uploadPostParams(device, postState, { bloom = 1, vignette = 1, hurt = 0, time = 0, width = 1280, height = 720, night = 0 }) {
   if (!postState) return;
-  const f = new Float32Array([bloom, vignette, hurt, time, 1 / Math.max(1, width), 1 / Math.max(1, height), 0, 0]);
+  const safeNight = Number.isFinite(night) ? Math.max(0, Math.min(1, night)) : 0;
+  const f = new Float32Array([bloom, vignette, hurt, time, 1 / Math.max(1, width), 1 / Math.max(1, height), safeNight, 0]);
   device.queue.writeBuffer(postState.uniformBuf, 0, f);
 }
 
@@ -2025,7 +2040,7 @@ fn skinNoise(p: vec2f) -> f32 {
 fn skinAces(x: vec3f) -> vec3f {
   return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
 }
-${buildHeightFogWgsl("skinFogHaze")}
+${buildHeightFogWgsl("skinFogHaze", { returnVec4: true })}
 fn skinSunlit(p: vec3f, n: vec3f) -> f32 {
   let sunDir = normalize(cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0));
   let ndlRaw = max(0.0, dot(n, sunDir));
@@ -2282,7 +2297,10 @@ fn skinLocalLighting(p: vec3f, n: vec3f, night: f32) -> vec3f {
 
   let diffuse = col * (1.0 - metal * 0.85) * ((mix(hemiDay, hemiNight, night) + bounce + flashBoost) * contactAO + sunCol * ndl * (0.05 + 0.95 * shadow) * directAO + dyn * dynAO);
   let lit = clamp(diffuse + directSpec + envRefl + dynSpec + emit, vec3f(0.0), vec3f(64.0));
-  return vec4f(pow(max(vec3f(0.0), skinAces(skinFogHaze(lit, o.at))), vec3f(1.0 / 2.2)), 1.0);
+  let fogged = skinFogHaze(lit, o.at);
+  let safeEmit = clamp(emit, vec3f(0.0), vec3f(16.0));
+  let hdrEmit = max(vec3f(0.0), safeEmit - vec3f(0.95)) * 0.55 * (1.0 - clamp(fogged.a, 0.0, 1.0) * 0.75);
+  return vec4f(pow(max(vec3f(0.0), skinAces(fogged.rgb)), vec3f(1.0 / 2.2)) + hdrEmit, 1.0);
 }
 `;
   const mod = device.createShaderModule({ label: "skin.pbr", code });

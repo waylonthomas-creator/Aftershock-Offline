@@ -523,8 +523,10 @@ export function compose(tool, prelude, resources) {
       const hasBase = members.some(m => m.name === "base");
       const isFronds = members.some(m => m.name === "baseG") && members.some(m => m.name === "gradeG") && members.some(m => m.name === "uv");
       const isScree = members.some(m => m.name === "colour") && members.some(m => m.name === "grain") && hasAt;
-      if (isFronds || isScree || (hasKey && hasNx && hasAt)) {
+      if (isFronds || isScree) {
         glue.push(buildHeightFogWgsl(`fogHaze_${fn}`));
+      } else if (hasKey && hasNx && hasAt) {
+        glue.push(buildHeightFogWgsl(`fogHaze_${fn}`, { returnVec4: true }));
       }
       if (isFronds) {
         glue.push(`@fragment fn frag_${fn}(o: VertexOutput) -> @location(0) vec4f {
@@ -752,7 +754,10 @@ export function compose(tool, prelude, resources) {
 
   let diffuse = col * (1.0 - metal * 0.85) * ((mix(hemiDay, hemiNight, night) + bounce + flashBoost) * contactAO + sunCol * ndl * (0.05 + 0.95 * shadow) * directAO + dyn * dynAO);
   let lit = clamp(diffuse + directSpec + envRefl + dynSpec + emit, vec3f(0.0), vec3f(64.0));
-  return vec4f(pow(max(vec3f(0.0), aces(fogHaze_${fn}(lit, o.at))), vec3f(1.0 / 2.2)), 1.0);
+  let fogged = fogHaze_${fn}(lit, o.at);
+  let safeEmit = clamp(emit, vec3f(0.0), vec3f(16.0));
+  let hdrEmit = max(vec3f(0.0), safeEmit - vec3f(0.95)) * 0.55 * (1.0 - clamp(fogged.a, 0.0, 1.0) * 0.75);
+  return vec4f(pow(max(vec3f(0.0), aces(fogged.rgb)), vec3f(1.0 / 2.2)) + hdrEmit, 1.0);
 }`);
       } else {
         const keyBlock = hasKey ? `

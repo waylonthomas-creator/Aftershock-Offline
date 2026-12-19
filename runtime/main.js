@@ -587,6 +587,7 @@ async function boot() {
         time: globalThis.time.now,
         width: canvas.width,
         height: canvas.height,
+        night: nb,
       });
       renderFrame({
         device, context: ctx, depthView, cubePass,
