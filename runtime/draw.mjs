@@ -984,12 +984,19 @@ ${buildHeightFogWgsl("waterFogHaze", { maxFogDay: 0.78, maxFogStorm: 0.88, compr
   let sunDir = normalize(cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0));
   let night = camera.service.x;
 
-  // Shadow from bridges/buildings/ship onto the water surface
+  // Shadow from bridges/buildings/ship onto the water surface (smooth edge fade near 105m frustum)
   let sc = eyeMatrix * vec4f(o.at + vec3f(0.0, 0.25, 0.0), 1.0);
-  let suv = vec2f(sc.x * 0.5 + 0.5, 0.5 - sc.y * 0.5);
+  let scOk = abs(sc.w) > 1e-5 && all(abs(sc.xyz) < vec3f(1e4));
+  let ndc = select(vec3f(2.0), sc.xyz / sc.w, scOk);
+  let rDist = length(ndc.xy);
+  let zMargin = min(ndc.z, 1.0 - ndc.z);
   var shadow = 1.0;
-  if (all(suv > vec2f(0.002)) && all(suv < vec2f(0.998)) && sc.z > 0.0 && sc.z < 1.0) {
-    shadow = textureSampleCompareLevel(cityFxDepth, shadowSampler, suv, sc.z);
+  if (rDist < 0.992 && zMargin > 0.002) {
+    let suv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    let fade = (1.0 - smoothstep(0.78, 0.992, rDist)) * smoothstep(0.002, 0.04, zMargin);
+    let samp = textureSampleCompareLevel(cityFxDepth, shadowSampler, suv, ndc.z);
+    let safeSamp = select(1.0, clamp(samp, 0.0, 1.0), samp >= 0.0 && samp <= 1.0);
+    shadow = mix(1.0, safeSamp, fade);
   }
 
   let ndv = max(0.02, dot(n, viewDir));
@@ -2120,20 +2127,31 @@ fn skinAces(x: vec3f) -> vec3f {
 }
 ${buildHeightFogWgsl("skinFogHaze", { returnVec4: true })}
 fn skinSunlit(p: vec3f, n: vec3f) -> f32 {
-  let sunDir = normalize(cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0));
-  let ndlRaw = max(0.0, dot(n, sunDir));
+  let sunRaw = cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0);
+  let sunRawLen = length(sunRaw);
+  let sunDir = select(vec3f(0.45, 0.82, -0.35), sunRaw / sunRawLen, sunRawLen > 1e-4 && sunRawLen < 1e4);
+  let nLen = length(n);
+  let safeN = select(vec3f(0.0, 1.0, 0.0), n / nLen, nLen > 1e-4 && nLen < 1e4);
+  let ndlRaw = max(0.0, dot(safeN, sunDir));
   let bias = mix(0.11, 0.035, ndlRaw);
-  let sc = eyeMatrix * vec4f(p + n * bias + sunDir * 0.04, 1.0);
-  let suv = vec2f(sc.x * 0.5 + 0.5, 0.5 - sc.y * 0.5);
-  if (any(suv < vec2f(0.002)) || any(suv > vec2f(0.998)) || sc.z <= 0.0 || sc.z >= 1.0) { return 1.0; }
+  let sc = eyeMatrix * vec4f(p + safeN * bias + sunDir * 0.04, 1.0);
+  let scOk = abs(sc.w) > 1e-5 && all(abs(sc.xyz) < vec3f(1e4));
+  let ndc = select(vec3f(2.0), sc.xyz / sc.w, scOk);
+  let rDist = length(ndc.xy);
+  let zMargin = min(ndc.z, 1.0 - ndc.z);
+  if (!(rDist < 0.992 && zMargin > 0.002)) { return 1.0; }
+  let suv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
   let t = 1.0 / 2048.0;
   var vis = 0.0;
   for (var oy = -1; oy <= 1; oy++) {
     for (var ox = -1; ox <= 1; ox++) {
-      vis += textureSampleCompareLevel(cityFxDepth, shadowSampler, suv + vec2f(f32(ox), f32(oy)) * t, sc.z);
+      vis += textureSampleCompareLevel(cityFxDepth, shadowSampler, suv + vec2f(f32(ox), f32(oy)) * t, ndc.z);
     }
   }
-  return vis / 9.0;
+  // Smoothly fade shadow edges near the 105m ortho frustum boundary to avoid a hard cutoff line
+  let fade = (1.0 - smoothstep(0.78, 0.992, rDist)) * smoothstep(0.002, 0.04, zMargin);
+  let pcf = select(1.0, clamp(vis / 9.0, 0.0, 1.0), vis >= 0.0 && vis <= 9.0);
+  return mix(1.0, pcf, fade);
 }
 fn skinFirelight(p: vec3f, n: vec3f) -> vec3f {
   if (dynLights.cfg.z < 0.5) { return vec3f(0.0); }

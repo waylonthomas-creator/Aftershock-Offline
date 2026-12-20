@@ -294,10 +294,15 @@ fn vs_car_shadow(v: Vin) -> @builtin(position) vec4f {
 }
 
 fn carShadow(wp: vec3f, n: vec3f) -> f32 {
-  let lp = eyeMatrix * vec4f(wp + n * 0.05, 1.0);
-  let ndc = lp.xyz / lp.w;
+  let nLen = length(n);
+  let safeN = select(vec3f(0.0, 1.0, 0.0), n / nLen, nLen > 1e-4 && nLen < 1e4);
+  let lp = eyeMatrix * vec4f(wp + safeN * 0.05, 1.0);
+  let lpOk = abs(lp.w) > 1e-5 && all(abs(lp.xyz) < vec3f(1e4));
+  let ndc = select(vec3f(2.0), lp.xyz / lp.w, lpOk);
   let uv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-  let inB = uv.x > 0.01 && uv.x < 0.99 && uv.y > 0.01 && uv.y < 0.99 && ndc.z > 0.0 && ndc.z < 1.0;
+  let rDist = length(ndc.xy);
+  let zMargin = min(ndc.z, 1.0 - ndc.z);
+  let inB = rDist < 0.990 && zMargin > 0.002;
   let cuv = clamp(uv, vec2f(0.01), vec2f(0.99));
   let t = 1.0 / 2048.0;
   let z = ndc.z - 0.0008;
@@ -306,7 +311,9 @@ fn carShadow(wp: vec3f, n: vec3f) -> f32 {
   s += textureSampleCompare(shadowMap, shadowSamp, cuv + vec2f( t, -t), z);
   s += textureSampleCompare(shadowMap, shadowSamp, cuv + vec2f(-t,  t), z);
   s += textureSampleCompare(shadowMap, shadowSamp, cuv + vec2f( t,  t), z);
-  return select(1.0, 0.25 + 0.75 * (s * 0.25), inB);
+  let pcf = select(1.0, 0.25 + 0.75 * clamp(s * 0.25, 0.0, 1.0), s >= 0.0 && s <= 4.0);
+  let fade = select(0.0, (1.0 - smoothstep(0.78, 0.990, rDist)) * smoothstep(0.002, 0.04, zMargin), inB);
+  return mix(1.0, pcf, fade);
 }
 
 ${buildHeightFogWgsl("carFogHaze", { returnVec4: true })}

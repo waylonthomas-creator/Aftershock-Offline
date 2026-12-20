@@ -275,6 +275,29 @@ try {
   } else {
     err(`collectRocketLights mismatch: got ${rLights.length} lights`);
   }
+
+  // Verify smooth shadow frustum edge fade & NaN/Inf guards across sunlit, skinSunlit, water, and GLB carShadow
+  const sunlitBlock = prelude.slice(prelude.indexOf("fn sunlit("), prelude.indexOf("fn sunlightPower("));
+  const skinSunlitBlock = drawSrc.slice(drawSrc.indexOf("fn skinSunlit("), drawSrc.indexOf("fn skinFirelight("));
+  const waterStart = drawSrc.indexOf("fn fs_water(");
+  const waterBlock = drawSrc.slice(waterStart, drawSrc.indexOf("let ndv =", waterStart));
+  const carShadowBlock = glbSrc.slice(glbSrc.indexOf("fn carShadow("), glbSrc.indexOf("carFogHaze"));
+  if (
+    sunlitBlock.includes("smoothstep(0.78, 0.992, rDist)") &&
+    sunlitBlock.includes("mix(1.0, pcf, fade)") &&
+    sunlitBlock.includes("scOk") &&
+    skinSunlitBlock.includes("smoothstep(0.78, 0.992, rDist)") &&
+    skinSunlitBlock.includes("mix(1.0, pcf, fade)") &&
+    skinSunlitBlock.includes("scOk") &&
+    waterBlock.includes("smoothstep(0.78, 0.992, rDist)") &&
+    waterBlock.includes("mix(1.0, safeSamp, fade)") &&
+    carShadowBlock.includes("smoothstep(0.78, 0.990, rDist)") &&
+    carShadowBlock.includes("lpOk")
+  ) {
+    ok("shadow frustum edge fade & NaN/Inf guards present in sunlit, skinSunlit, water, and carShadow");
+  } else {
+    err("shadow frustum edge fade missing in one or more shadow samplers");
+  }
 } catch (e) {
   err(`skin pipeline check: ${e.message}`);
 }
