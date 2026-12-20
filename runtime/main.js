@@ -15,6 +15,7 @@ import {
   createSkinPipeline, createSkinShadowPipeline,
   createSceneTarget, createPostPipeline, rebuildPostBindGroup, uploadPostParams,
   uploadPortalCamera, buildMeshBuffers, renderFrame,
+  createFrameBudgetGuard, computeGpuMemoryStats,
 } from "./draw.mjs";
 import { createGlbCarRenderer } from "./glb.mjs";
 import {
@@ -161,7 +162,9 @@ async function boot() {
   try { frame = scheduler.frame(1 / 60); } catch (e) { say("frame: " + e.message); }
   say(`frame 1: ${frame.ran} ran / ${frame.skipped} skipped`);
 
-  const drawInfo = { pipelines: 0, drawCalls: 0, errors: [] };
+  const frameGuard = createFrameBudgetGuard();
+  const drawInfo = { pipelines: 0, drawCalls: 0, errors: [], ...frameGuard.snapshot() };
+  window.__frameProfile = drawInfo;
   const stateMod = await import(SRC + "state.js");
   const s = stateMod.state;
   const stageMod = modules.get("stage");
@@ -333,6 +336,7 @@ async function boot() {
     if (stageMod?.step) safeStep("stage.init", () => { stageMod.step(stageThing, 1 / 60); say("stage.step() booted kiln.js city worker"); });
 
     let lastT = performance.now(), fpsFrames = 0, fpsTimer = performance.now(), fpsVal = 60, liveCityLogged = false, frameCount = 0;
+    let lastWaterKey = "";
     const mod = n => modules.get(n), pipe = n => pipelines.get(n);
 
     function tick(now) {
@@ -481,7 +485,10 @@ async function boot() {
         wetness: camState.rainWetness,
       });
 
-      // Amortized 1-face every 3 frames 256x256 cubemap update (1-face/frame on load or weather/time shift)
+      const budget = frameGuard.getBudget();
+      let skippedZeroPasses = 0;
+
+      // Amortized 1-face every N frames 256x256 cubemap update (1-face/frame on load or weather/time shift)
       let cubePass = null;
       const curNightTarget = camState.night ? 1 : 0;
       const curStormTarget = camState.storm ? 1 : 0;
@@ -493,7 +500,8 @@ async function boot() {
       const cubeTransition = cubeWarmupFaces > 0 || cam.flash > 0.2 ||
         Math.abs(camState.nightBlend - curNightTarget) > 0.02 ||
         Math.abs(camState.stormBlend - curStormTarget) > 0.02;
-      if (camState.reflections && (cubeTransition || frameCount % 3 === 0) && cubeEnv && c.liveSolidRows > 0 && res.silverFaceViews) {
+      const cubeScheduled = camState.reflections && (cubeTransition || frameCount % budget.cubeInterval === 0);
+      if (cubeScheduled && cubeEnv && c.liveSolidRows > 0 && res.silverFaceViews) {
         if (cubeWarmupFaces > 0) cubeWarmupFaces--;
         cubeFaceIdx = (cubeFaceIdx + 1) % 6;
         uploadCubeFaceCamera(device, res.buffers, [cam.at[0], Math.max(2.5, cam.at[1]), cam.at[2]], cubeFaceIdx, cam);
@@ -505,14 +513,25 @@ async function boot() {
             { pipeline: cubeEnv.cityPipe, bindGroups: [cubeEnv.bg], vertexCount: 4, instanceCount: c.liveSolidRows * 3 },
           ],
         };
+      } else if (cubeScheduled && c.liveSolidRows <= 0) {
+        skippedZeroPasses++;
       }
 
       const skinBlockCount = stageMod?.skinCounts?.()?.[0] || 0;
       const shadowDrawCalls = [];
       if (camState.shadows) {
-        if (fixedShadowPipe && c.liveSolidRows > 0) shadowDrawCalls.push({ pipeline: fixedShadowPipe.pipeline, bindGroups: fixedShadowPipe.bindGroups, vertexCount: 4, instanceCount: c.liveSolidRows * 3 });
-        if (movingShadowPipe && c.liveLooseRows > 0) shadowDrawCalls.push({ pipeline: movingShadowPipe.pipeline, bindGroups: movingShadowPipe.bindGroups, vertexCount: 4, instanceCount: c.liveLooseRows * 3 });
-        if (skinShadowPipe && skinBlockCount > 0) shadowDrawCalls.push({ pipeline: skinShadowPipe.pipeline, bindGroups: skinShadowPipe.bindGroups, vertexCount: 4, instanceCount: skinBlockCount * 32 });
+        if (fixedShadowPipe) {
+          if (c.liveSolidRows > 0) shadowDrawCalls.push({ pipeline: fixedShadowPipe.pipeline, bindGroups: fixedShadowPipe.bindGroups, vertexCount: 4, instanceCount: c.liveSolidRows * 3 });
+          else skippedZeroPasses++;
+        }
+        if (movingShadowPipe) {
+          if (c.liveLooseRows > 0) shadowDrawCalls.push({ pipeline: movingShadowPipe.pipeline, bindGroups: movingShadowPipe.bindGroups, vertexCount: 4, instanceCount: c.liveLooseRows * 3 });
+          else skippedZeroPasses++;
+        }
+        if (skinShadowPipe) {
+          if (skinBlockCount > 0) shadowDrawCalls.push({ pipeline: skinShadowPipe.pipeline, bindGroups: skinShadowPipe.bindGroups, vertexCount: 4, instanceCount: skinBlockCount * 32 });
+          else skippedZeroPasses++;
+        }
       }
       const portalDrawCalls = [];
       const apMod = mod("aperture");
@@ -523,16 +542,30 @@ async function boot() {
           fov: Math.min(2.4, Math.max(0.4, 2 * Math.atan(fb[3] || 1.0))), time: cam.time, nightfall: cam.nightfall, storm: cam.storm,
         });
         portalDrawCalls.push({ pipeline: portalFixedPipe.pipeline, bindGroups: portalFixedPipe.bindGroups, vertexCount: 4, instanceCount: c.liveSolidRows * 3 });
+      } else if (portalFixedPipe) {
+        skippedZeroPasses++;
       }
 
       const drawCalls = [];
       if (skyPipe) drawCalls.push({ pipeline: skyPipe.pipeline, bindGroups: skyPipe.bindGroups, vertexCount: 4, instanceCount: 1 });
-      if (pipe("fixed") && c.liveSolidRows > 0) drawCalls.push({ pipeline: pipe("fixed").pipeline, bindGroups: pipe("fixed").bindGroups, vertexCount: 4, instanceCount: c.liveSolidRows * 3 });
-      if (pipe("moving") && c.liveLooseRows > 0) drawCalls.push({ pipeline: pipe("moving").pipeline, bindGroups: pipe("moving").bindGroups, vertexCount: 4, instanceCount: c.liveLooseRows * 3 });
-      if (skinPipe && skinBlockCount > 0) drawCalls.push({ pipeline: skinPipe.pipeline, bindGroups: skinPipe.bindGroups, vertexCount: 4, instanceCount: skinBlockCount * 32 });
+      if (pipe("fixed")) {
+        if (c.liveSolidRows > 0) drawCalls.push({ pipeline: pipe("fixed").pipeline, bindGroups: pipe("fixed").bindGroups, vertexCount: 4, instanceCount: c.liveSolidRows * 3 });
+        else skippedZeroPasses++;
+      }
+      if (pipe("moving")) {
+        if (c.liveLooseRows > 0) drawCalls.push({ pipeline: pipe("moving").pipeline, bindGroups: pipe("moving").bindGroups, vertexCount: 4, instanceCount: c.liveLooseRows * 3 });
+        else skippedZeroPasses++;
+      }
+      if (skinPipe) {
+        if (skinBlockCount > 0) drawCalls.push({ pipeline: skinPipe.pipeline, bindGroups: skinPipe.bindGroups, vertexCount: 4, instanceCount: skinBlockCount * 32 });
+        else skippedZeroPasses++;
+      }
 
       const hiddenIds = [];
-      if (camState.glbCars && glbRenderer && s.status?.road?.vehicles?.length) {
+      const glbDrawBefore = drawCalls.length;
+      const glbShadowBefore = shadowDrawCalls.length;
+      const vehicles = s.status?.road?.vehicles;
+      if (camState.glbCars && glbRenderer && vehicles?.length && vehicles.some(v => !v.dozer)) {
         const allModels = [...new Set([glbModels.custom, glbModels.ferrari, glbModels.porsche, glbModels.sport, glbModels.patrol, glbModels.truck, ...glbLibrary.values()])];
         glbRenderer.beginFrame(allModels);
         const brakesMask = s.status.road.brakes || 0;
@@ -543,7 +576,7 @@ async function boot() {
           tint: hexToRgb(garageCfg.tuning.tint),
         };
         let glbShadowsCast = 0;
-        s.status.road.vehicles.forEach((v, idx) => {
+        vehicles.forEach((v, idx) => {
           if (v.dozer) return;
           const nm = (v.name || "").toLowerCase();
           const slotKey = v.owner === s.owner ? "driven"
@@ -560,7 +593,7 @@ async function boot() {
           const pitch = Math.asin(Math.max(-0.5, Math.min(0.5, v.dy || 0)));
           const groundY = Math.max(0.02, (v.y || 0.7) - (v.halfH || 0.72));
           const distSq = (v.x - cam.at[0]) ** 2 + (v.z - cam.at[2]) ** 2;
-          const castGlbShadow = camState.shadows && distSq < 55 * 55 && glbShadowsCast < 3;
+          const castGlbShadow = camState.shadows && distSq < 55 * 55 && glbShadowsCast < budget.maxGlbShadows;
           if (castGlbShadow) glbShadowsCast++;
           const drawn = glbRenderer.emitDrawCalls(
             m, [v.x, groundY, v.z], heading, pitch, drawCalls,
@@ -571,17 +604,25 @@ async function boot() {
           if (drawn && v.id) hiddenIds.push(v.id);
         });
       }
+      const glbDrawCalls = drawCalls.length - glbDrawBefore;
+      const glbShadowCalls = shadowDrawCalls.length - glbShadowBefore;
       uploadHiddenBodies(device, res.buffers, hiddenIds);
 
-      if (pipe("fronds") && c.liveGreenRows > 0) drawCalls.push({ pipeline: pipe("fronds").pipeline, bindGroups: pipe("fronds").bindGroups, vertexCount: 4, instanceCount: Math.min(c.liveGreenRows * 10, 450000) });
-      if (pipe("scree") && c.liveBankRows > 0) drawCalls.push({ pipeline: pipe("scree").pipeline, bindGroups: pipe("scree").bindGroups, vertexCount: 33, instanceCount: Math.min(c.liveBankRows, 65000) });
-      if (gravelPipe && c.liveGranuleRows > 0) drawCalls.push({ pipeline: gravelPipe.pipeline, bindGroups: gravelPipe.bindGroups, vertexCount: 29, instanceCount: Math.min(c.liveGranuleRows, 32768) });
-      if (pipe("cord") && cordThing?.cord?.count > 0) drawCalls.push({ pipeline: pipe("cord").pipeline, bindGroups: pipe("cord").bindGroups, vertexCount: 48, instanceCount: cordThing.cord.count });
-      if (pipe("colony") && colonyThing?.colony?.count > 0) drawCalls.push({ pipeline: pipe("colony").pipeline, bindGroups: pipe("colony").bindGroups, vertexCount: 1488, instanceCount: colonyThing.colony.count });
-      if (pipe("crowd") && crowdThing?.crowd?.full > 0) drawCalls.push({ pipeline: pipe("crowd").pipeline, bindGroups: pipe("crowd").bindGroups, vertexCount: 9560, instanceCount: crowdThing.crowd.full });
+      const pushIfNonZero = (p, vc, ic) => {
+        if (!p) return;
+        if ((vc | 0) > 0 && (ic | 0) > 0) drawCalls.push({ pipeline: p.pipeline, bindGroups: p.bindGroups, vertexCount: vc, instanceCount: ic });
+        else skippedZeroPasses++;
+      };
+      pushIfNonZero(pipe("fronds"), 4, Math.min(c.liveGreenRows * 10, 450000));
+      pushIfNonZero(pipe("scree"), 33, Math.min(c.liveBankRows, 65000));
+      pushIfNonZero(gravelPipe, 29, Math.min(c.liveGranuleRows, 32768));
+      pushIfNonZero(pipe("cord"), 48, cordThing?.cord?.count || 0);
+      pushIfNonZero(pipe("colony"), 1488, colonyThing?.colony?.count || 0);
+      pushIfNonZero(pipe("crowd"), 9560, crowdThing?.crowd?.full || 0);
       if (pipe("company")) {
         for (const ce of (entitiesByComp.get("company") || [])) {
           if (ce?.company?.out > 0) drawCalls.push({ pipeline: pipe("company").pipeline, bindGroups: pipe("company").bindGroups, vertexCount: 1852, instanceCount: ce.company.out });
+          else skippedZeroPasses++;
         }
       }
 
@@ -593,22 +634,46 @@ async function boot() {
         const floodRise = (s.game === 4 && s.status?.tide?.age > 0) ? Math.min(8.5, s.status.tide.age * 0.4) : 0;
         const level = isShip ? 0.0 : isMiami ? -0.35 : (-1.2 + floodRise);
         const deep = isMiami ? [0.02, 0.24, 0.34, 1] : isShip ? [0.02, 0.09, 0.18, 1] : [0.04, 0.16, 0.24, 1];
-        device.queue.writeBuffer(res.buffers.water, 0, new Float32Array([level, isShip ? 0.42 : isMiami ? 0.22 : 0.14, isMiami ? 1.0 : 0.2, 0, ...deep]).buffer);
+        const waveAmp = isShip ? 0.42 : isMiami ? 0.22 : 0.14;
+        const tropical = isMiami ? 1.0 : 0.2;
+        const wKey = `${level.toFixed(3)},${waveAmp},${tropical},${deep[0]}`;
+        if (wKey !== lastWaterKey) {
+          lastWaterKey = wKey;
+          device.queue.writeBuffer(res.buffers.water, 0, new Float32Array([level, waveAmp, tropical, 0, ...deep]).buffer);
+        }
         drawCalls.push({ pipeline: waterPipe.pipeline, bindGroups: waterPipe.bindGroups, vertexCount: 4, instanceCount: 1 });
       }
-      if (pipe("panes") && c.syncedPaneRows > 0) drawCalls.push({ pipeline: pipe("panes").pipeline, bindGroups: pipe("panes").bindGroups, vertexCount: 4, instanceCount: Math.min(c.syncedPaneRows * 3, 399000) });
-      if (pipe("ordnance") && ordnanceThing?.ordnance?.count > 0) drawCalls.push({ pipeline: pipe("ordnance").pipeline, bindGroups: pipe("ordnance").bindGroups, vertexCount: mod("ordnance")?.vertexCount || 256, instanceCount: ordnanceThing.ordnance.count });
-      if (pipe("rotor") && rotorThing?.rotor?.count > 0) drawCalls.push({ pipeline: pipe("rotor").pipeline, bindGroups: pipe("rotor").bindGroups, vertexCount: 6, instanceCount: rotorThing.rotor.count });
-      if (pipe("warning") && warningThing?.warning?.count > 0) drawCalls.push({ pipeline: pipe("warning").pipeline, bindGroups: pipe("warning").bindGroups, vertexCount: 4, instanceCount: warningThing.warning.count });
-      if (pipe("flow") && flowThing?.flow?.count > 0) drawCalls.push({ pipeline: pipe("flow").pipeline, bindGroups: pipe("flow").bindGroups, vertexCount: 4, instanceCount: Math.min(flowThing.flow.count, 65000) });
-      if (pipe("aperture") && apertureThing?.aperture?.count > 0) drawCalls.push({ pipeline: pipe("aperture").pipeline, bindGroups: pipe("aperture").bindGroups, vertexCount: 6, instanceCount: apertureThing.aperture.count });
-      if (pipe("survey") && surveyThing?.survey?.count > 0) drawCalls.push({ pipeline: pipe("survey").pipeline, bindGroups: pipe("survey").bindGroups, vertexCount: 18, instanceCount: surveyThing.survey.count });
-      if (pipe("bursts") && burstsThing?.bursts?.count > 0) drawCalls.push({ pipeline: pipe("bursts").pipeline, bindGroups: pipe("bursts").bindGroups, vertexCount: 6, instanceCount: burstsThing.bursts.count });
+      pushIfNonZero(pipe("panes"), 4, Math.min(c.syncedPaneRows * 3, 399000));
+      pushIfNonZero(pipe("ordnance"), mod("ordnance")?.vertexCount || 256, ordnanceThing?.ordnance?.count || 0);
+      pushIfNonZero(pipe("rotor"), 6, rotorThing?.rotor?.count || 0);
+      pushIfNonZero(pipe("warning"), 4, warningThing?.warning?.count || 0);
+      pushIfNonZero(pipe("flow"), 4, Math.min(flowThing?.flow?.count || 0, 65000));
+      pushIfNonZero(pipe("aperture"), 6, apertureThing?.aperture?.count || 0);
+      pushIfNonZero(pipe("survey"), 18, surveyThing?.survey?.count || 0);
+      pushIfNonZero(pipe("bursts"), 6, burstsThing?.bursts?.count || 0);
 
       if (!s.zombies && pipe("launcher") && launcherMesh?.vertexCount > 0 && s.tool === 0) drawCalls.push({ pipeline: pipe("launcher").pipeline, bindGroups: pipe("launcher").bindGroups, vertexBuffers: launcherMesh.vertexBuffers, vertexCount: launcherMesh.vertexCount, instanceCount: 1 });
       if (pipe("vector") && vectorMesh?.vertexCount > 0 && (s.tool === 1 || s.tool === 2 || s.tool === 11 || s.tool === 12)) drawCalls.push({ pipeline: pipe("vector").pipeline, bindGroups: pipe("vector").bindGroups, vertexBuffers: vectorMesh.vertexBuffers, vertexCount: vectorMesh.vertexCount, instanceCount: 1 });
       if (pipe("winch") && winchMesh?.vertexCount > 0 && s.tool === 10) drawCalls.push({ pipeline: pipe("winch").pipeline, bindGroups: pipe("winch").bindGroups, vertexBuffers: winchMesh.vertexBuffers, vertexCount: winchMesh.vertexCount, instanceCount: 1 });
 
+      const memStats = (frameCount % 60 === 1 || drawInfo.gpuStorageMB === 0)
+        ? computeGpuMemoryStats(res, [glbModels.custom, glbModels.ferrari, glbModels.porsche, glbModels.sport, glbModels.patrol, glbModels.truck, ...glbLibrary.values()])
+        : null;
+      const snap = frameGuard.recordFrame({
+        rawDtMs: rawDt * 1000,
+        liveSolidRows: c.liveSolidRows,
+        liveLooseRows: c.liveLooseRows,
+        skinBlockCount,
+        glbDrawCalls,
+        glbShadowCalls,
+        mainDrawCalls: drawCalls.length,
+        shadowDrawCalls: shadowDrawCalls.length,
+        portalDrawCalls: portalDrawCalls.length,
+        cubeDrawCalls: cubePass?.drawCalls?.length || 0,
+        skippedZeroPasses,
+        ...(memStats ? { gpuStorageMB: memStats.gpuStorageMB, glbVertexMB: memStats.glbVertexMB } : {}),
+      });
+      Object.assign(drawInfo, snap);
       drawInfo.drawCalls = drawCalls.length;
       uploadPostParams(device, postState, {
         bloom: camState.bloom ? 1.0 : 0.0,
@@ -621,7 +686,7 @@ async function boot() {
       });
       renderFrame({
         device, context: ctx, depthView, cubePass,
-        shadowDepthView: camState.shadows ? res.shadowDepthView : null, shadowDrawCalls,
+        shadowDepthView: (camState.shadows && shadowDrawCalls.length > 0) ? res.shadowDepthView : null, shadowDrawCalls,
         portalColorView: portalDrawCalls.length ? res.portalColorView : null,
         portalDepthView: portalDrawCalls.length ? res.portalDepthView : null,
         portalDrawCalls,

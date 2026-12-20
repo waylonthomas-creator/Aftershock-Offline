@@ -1408,11 +1408,129 @@ export function uploadPortalCamera(device, buffers, camera) {
 }
 
 export function uploadHiddenBodies(device, buffers, bodyIds) {
-  if (!buffers?.hiddenBodies) return;
-  const arr = new Uint32Array(16);
+  if (!buffers?.hiddenBodies) return false;
   const n = Math.min(16, bodyIds?.length || 0);
-  for (let i = 0; i < n; i++) arr[i] = bodyIds[i] >>> 0;
+  const clean = [];
+  for (let i = 0; i < n; i++) clean.push(bodyIds[i] >>> 0);
+  const key = clean.join(",");
+  if (buffers._lastHiddenKey === key) return false;
+  buffers._lastHiddenKey = key;
+  const arr = new Uint32Array(16);
+  for (let i = 0; i < n; i++) arr[i] = clean[i];
   device.queue.writeBuffer(buffers.hiddenBodies, 0, arr);
+  return true;
+}
+
+export function filterNonZeroDrawCalls(calls) {
+  if (!Array.isArray(calls) || !calls.length) return [[], 0];
+  const valid = [];
+  let skipped = 0;
+  for (let i = 0; i < calls.length; i++) {
+    const dc = calls[i];
+    if (dc && dc.pipeline && Array.isArray(dc.bindGroups) && (dc.vertexCount | 0) > 0 && (dc.instanceCount | 0) > 0) {
+      valid.push(dc);
+    } else {
+      skipped++;
+    }
+  }
+  return [valid, skipped];
+}
+
+export function computeGpuMemoryStats(resources, glbModels = []) {
+  let storageBytes = 0;
+  const storages = resources?.buffers?.storages;
+  if (Array.isArray(storages)) {
+    for (let i = 0; i < storages.length; i++) {
+      storageBytes += storages[i]?.size || 0;
+    }
+  }
+  let glbVertexBytes = 0;
+  if (Array.isArray(glbModels)) {
+    const seen = new Set();
+    for (let i = 0; i < glbModels.length; i++) {
+      const m = glbModels[i];
+      if (!m || seen.has(m)) continue;
+      seen.add(m);
+      if (Array.isArray(m.prims)) {
+        for (let j = 0; j < m.prims.length; j++) {
+          glbVertexBytes += (m.prims[j]?.vertCount || 0) * 32;
+        }
+      }
+    }
+  }
+  return {
+    storageBytes,
+    glbVertexBytes,
+    gpuStorageMB: Math.round((storageBytes / (1024 * 1024)) * 10) / 10,
+    glbVertexMB: Math.round((glbVertexBytes / (1024 * 1024)) * 10) / 10,
+  };
+}
+
+export function createFrameBudgetGuard({ highWaterMs = 25.0, severeMs = 36.0 } = {}) {
+  let avgFrameMs = 16.67;
+  let hasSample = false;
+  const state = {
+    liveSolidRows: 0,
+    liveLooseRows: 0,
+    skinBlockCount: 0,
+    glbDrawCalls: 0,
+    glbShadowCalls: 0,
+    mainDrawCalls: 0,
+    shadowDrawCalls: 0,
+    portalDrawCalls: 0,
+    cubeDrawCalls: 0,
+    skippedZeroPasses: 0,
+    avgFrameMs: 16.67,
+    overBudget: false,
+    cubeInterval: 3,
+    maxGlbShadows: 3,
+    gpuStorageMB: 0,
+    glbVertexMB: 0,
+  };
+
+  function getBudget() {
+    const cubeInterval = avgFrameMs > severeMs ? 9 : avgFrameMs > highWaterMs ? 6 : 3;
+    const maxGlbShadows = avgFrameMs > severeMs ? 1 : avgFrameMs > highWaterMs ? 2 : 3;
+    return {
+      avgFrameMs: state.avgFrameMs,
+      overBudget: avgFrameMs > highWaterMs,
+      cubeInterval,
+      maxGlbShadows,
+    };
+  }
+
+  function recordFrame(metrics = {}) {
+    const rawMs = metrics.rawDtMs;
+    if (Number.isFinite(rawMs) && rawMs > 0) {
+      const clampedMs = Math.min(200, Math.max(0.5, rawMs));
+      avgFrameMs = hasSample ? (avgFrameMs * 0.88 + clampedMs * 0.12) : clampedMs;
+      hasSample = true;
+    }
+    state.liveSolidRows = Math.max(0, metrics.liveSolidRows | 0);
+    state.liveLooseRows = Math.max(0, metrics.liveLooseRows | 0);
+    state.skinBlockCount = Math.max(0, metrics.skinBlockCount | 0);
+    state.glbDrawCalls = Math.max(0, metrics.glbDrawCalls | 0);
+    state.glbShadowCalls = Math.max(0, metrics.glbShadowCalls | 0);
+    state.mainDrawCalls = Math.max(0, metrics.mainDrawCalls | 0);
+    state.shadowDrawCalls = Math.max(0, metrics.shadowDrawCalls | 0);
+    state.portalDrawCalls = Math.max(0, metrics.portalDrawCalls | 0);
+    state.cubeDrawCalls = Math.max(0, metrics.cubeDrawCalls | 0);
+    state.skippedZeroPasses = Math.max(0, metrics.skippedZeroPasses | 0);
+    state.avgFrameMs = Math.round(avgFrameMs * 100) / 100;
+    const b = getBudget();
+    state.overBudget = b.overBudget;
+    state.cubeInterval = b.cubeInterval;
+    state.maxGlbShadows = b.maxGlbShadows;
+    if (Number.isFinite(metrics.gpuStorageMB)) state.gpuStorageMB = metrics.gpuStorageMB;
+    if (Number.isFinite(metrics.glbVertexMB)) state.glbVertexMB = metrics.glbVertexMB;
+    return state;
+  }
+
+  return {
+    getBudget,
+    recordFrame,
+    snapshot: () => ({ ...state }),
+  };
 }
 
 export function createSceneTarget(device, width, height) {
@@ -1956,8 +2074,11 @@ export function renderFrame({
   portalColorView, portalDepthView, portalDrawCalls,
   sceneColorView, postPass, drawCalls, clearColor,
 }) {
+  const swapTex = context.getCurrentTexture();
+  if (!swapTex || swapTex.width === 0 || swapTex.height === 0) return;
   const encoder = device.createCommandEncoder();
-  if (cubePass && cubePass.colorView && cubePass.depthView && cubePass.drawCalls?.length) {
+  const [validCubeCalls] = filterNonZeroDrawCalls(cubePass?.drawCalls);
+  if (cubePass && cubePass.colorView && cubePass.depthView && validCubeCalls.length) {
     const cpass = encoder.beginRenderPass({
       colorAttachments: [{
         view: cubePass.colorView,
@@ -1972,14 +2093,15 @@ export function renderFrame({
         depthClearValue: 1.0,
       },
     });
-    for (const dc of cubePass.drawCalls) {
+    for (const dc of validCubeCalls) {
       cpass.setPipeline(dc.pipeline);
       for (let i = 0; i < dc.bindGroups.length; i++) cpass.setBindGroup(i, dc.bindGroups[i]);
-      cpass.draw(dc.vertexCount || 4, dc.instanceCount || 1, 0, 0);
+      cpass.draw(dc.vertexCount, dc.instanceCount, 0, 0);
     }
     cpass.end();
   }
-  if (shadowDepthView && shadowDrawCalls && shadowDrawCalls.length) {
+  const [validShadowCalls] = filterNonZeroDrawCalls(shadowDrawCalls);
+  if (shadowDepthView && validShadowCalls.length) {
     const spass = encoder.beginRenderPass({
       colorAttachments: [],
       depthStencilAttachment: {
@@ -1989,17 +2111,18 @@ export function renderFrame({
         depthClearValue: 1.0,
       },
     });
-    for (const dc of shadowDrawCalls) {
+    for (const dc of validShadowCalls) {
       spass.setPipeline(dc.pipeline);
       for (let i = 0; i < dc.bindGroups.length; i++) spass.setBindGroup(i, dc.bindGroups[i]);
       if (dc.vertexBuffers) {
         for (let i = 0; i < dc.vertexBuffers.length; i++) spass.setVertexBuffer(i, dc.vertexBuffers[i]);
       }
-      spass.draw(dc.vertexCount || 4, dc.instanceCount || 1, 0, 0);
+      spass.draw(dc.vertexCount, dc.instanceCount, 0, 0);
     }
     spass.end();
   }
-  if (portalColorView && portalDepthView && portalDrawCalls && portalDrawCalls.length) {
+  const [validPortalCalls] = filterNonZeroDrawCalls(portalDrawCalls);
+  if (portalColorView && portalDepthView && validPortalCalls.length) {
     const ppass = encoder.beginRenderPass({
       colorAttachments: [{
         view: portalColorView,
@@ -2014,15 +2137,14 @@ export function renderFrame({
         depthClearValue: 1.0,
       },
     });
-    for (const dc of portalDrawCalls) {
+    for (const dc of validPortalCalls) {
       ppass.setPipeline(dc.pipeline);
       for (let i = 0; i < dc.bindGroups.length; i++) ppass.setBindGroup(i, dc.bindGroups[i]);
-      ppass.draw(dc.vertexCount || 4, dc.instanceCount || 1, 0, 0);
+      ppass.draw(dc.vertexCount, dc.instanceCount, 0, 0);
     }
     ppass.end();
   }
-  const swapTex = context.getCurrentTexture();
-  if (!swapTex || swapTex.width === 0 || swapTex.height === 0) return;
+  const [validMainCalls] = filterNonZeroDrawCalls(drawCalls);
   const swapView = swapTex.createView();
   const mainTarget = (sceneColorView && postPass?.bindGroup) ? sceneColorView : swapView;
   const pass = encoder.beginRenderPass({
@@ -2039,13 +2161,13 @@ export function renderFrame({
       depthClearValue: 1.0,
     },
   });
-  for (const dc of drawCalls) {
+  for (const dc of validMainCalls) {
     pass.setPipeline(dc.pipeline);
     for (let i = 0; i < dc.bindGroups.length; i++) pass.setBindGroup(i, dc.bindGroups[i]);
     if (dc.vertexBuffers) {
       for (let i = 0; i < dc.vertexBuffers.length; i++) pass.setVertexBuffer(i, dc.vertexBuffers[i]);
     }
-    pass.draw(dc.vertexCount || 4, dc.instanceCount || 1, 0, 0);
+    pass.draw(dc.vertexCount, dc.instanceCount, 0, 0);
   }
   pass.end();
 

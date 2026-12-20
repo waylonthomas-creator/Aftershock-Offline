@@ -328,6 +328,63 @@ try {
   } else {
     err("cubemap reflection sync or uploadCubeFaceCamera verification failed");
   }
+
+  // Verify frame-budget profiling guard, zero-count draw call filtering, and redundant uploadHiddenBodies skip
+  const guard = drawMod.createFrameBudgetGuard({ highWaterMs: 25, severeMs: 36 });
+  for (let k = 0; k < 40; k++) {
+    guard.recordFrame({
+      rawDtMs: 30,
+      liveSolidRows: 12000,
+      liveLooseRows: 450,
+      skinBlockCount: 18,
+      glbDrawCalls: 24,
+      glbShadowCalls: 6,
+      mainDrawCalls: 30,
+      shadowDrawCalls: 8,
+      portalDrawCalls: 0,
+      cubeDrawCalls: 2,
+      skippedZeroPasses: 5,
+      gpuStorageMB: 64.5,
+      glbVertexMB: 12.2,
+    });
+  }
+  const snap = guard.snapshot();
+  const [validDC, skippedDC] = drawMod.filterNonZeroDrawCalls([
+    { pipeline: {}, bindGroups: [], vertexCount: 4, instanceCount: 10 },
+    { pipeline: {}, bindGroups: [], vertexCount: 4, instanceCount: 0 },
+    { pipeline: {}, bindGroups: [], vertexCount: 0, instanceCount: 5 },
+    null,
+  ]);
+  let hiddenWriteCount = 0;
+  const fakeHiddenDev = { queue: { writeBuffer: () => { hiddenWriteCount++; } } };
+  const fakeHiddenBufs = { hiddenBodies: {} };
+  const h1 = drawMod.uploadHiddenBodies(fakeHiddenDev, fakeHiddenBufs, []);
+  const h2 = drawMod.uploadHiddenBodies(fakeHiddenDev, fakeHiddenBufs, []);
+  const h3 = drawMod.uploadHiddenBodies(fakeHiddenDev, fakeHiddenBufs, [42]);
+  const mem = drawMod.computeGpuMemoryStats(
+    { buffers: { storages: [{ size: 1024 * 1024 }, { size: 512 * 1024 }] } },
+    [{ prims: [{ vertCount: 32768 }] }]
+  );
+  if (
+    snap.liveSolidRows === 12000 &&
+    snap.liveLooseRows === 450 &&
+    snap.skinBlockCount === 18 &&
+    snap.glbDrawCalls === 24 &&
+    snap.overBudget === true &&
+    snap.cubeInterval === 6 &&
+    snap.maxGlbShadows === 2 &&
+    validDC.length === 1 &&
+    skippedDC === 3 &&
+    h1 === true && h2 === false && h3 === true && hiddenWriteCount === 2 &&
+    mem.storageBytes === 1572864 &&
+    mem.glbVertexBytes === 1048576 &&
+    mainSrc.includes("createFrameBudgetGuard") &&
+    mainSrc.includes("skippedZeroPasses")
+  ) {
+    ok("frame-budget profiling guard, zero-count draw call filter, and hiddenBodies write cache verified");
+  } else {
+    err("frame-budget profiling guard or zero-count filter check failed");
+  }
 } catch (e) {
   err(`skin pipeline check: ${e.message}`);
 }
