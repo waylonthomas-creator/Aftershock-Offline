@@ -786,14 +786,14 @@ function put3L(f, fi, v) { f[fi] = v[0]; f[fi + 1] = v[1]; f[fi + 2] = v[2]; }
 /**
  * Build WebGPU (depth [0, 1]) projection * view matrix (column-major).
  */
-export function computeViewProjection(camera) {
+export function computeViewProjection(camera, rightOverride = null) {
   const norm = v => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
   const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   const at = camera.at;
   const Z = norm(camera.forward);
-  const X = norm(cross(Z, camera.up));
-  const Y = cross(X, Z);
+  const X = rightOverride ? norm(rightOverride) : norm(cross(Z, camera.up));
+  const Y = rightOverride ? norm(camera.up) : cross(X, Z);
   const near = camera.near, far = camera.far;
   const fp = 1 / Math.tan(camera.fov / 2);
   const fa = fp / camera.aspect;
@@ -982,7 +982,8 @@ ${buildHeightFogWgsl("waterFogHaze", { maxFogDay: 0.78, maxFogStorm: 0.88, compr
 
   let viewDir = normalize(camera.at - o.at);
   let sunDir = normalize(cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0));
-  let night = camera.service.x;
+  let night = clamp(select(0.0, camera.service.x, camera.service.x >= 0.0 && camera.service.x <= 1e4), 0.0, 1.0);
+  let storm = clamp(select(0.0, camera.service.y, camera.service.y >= 0.0 && camera.service.y <= 1e4), 0.0, 1.0);
 
   // Shadow from bridges/buildings/ship onto the water surface (smooth edge fade near 105m frustum)
   let sc = eyeMatrix * vec4f(o.at + vec3f(0.0, 0.25, 0.0), 1.0);
@@ -1004,9 +1005,14 @@ ${buildHeightFogWgsl("waterFogHaze", { maxFogDay: 0.78, maxFogStorm: 0.88, compr
 
   let r = reflect(-viewDir, n);
   let skyDay = mix(vec3f(0.58, 0.74, 0.90), vec3f(0.18, 0.40, 0.76), pow(clamp(r.y, 0.0, 1.0), 0.6));
-  let skyNight = mix(vec3f(0.05, 0.09, 0.16), vec3f(0.015, 0.03, 0.08), clamp(r.y, 0.0, 1.0));
-  let skyRefl = mix(skyDay, skyNight, night);
-  let cubeRefl = textureSampleLevel(silverFace, linearSampler, r, 0.0).rgb;
+  let waterLowSun = (1.0 - smoothstep(0.14, 0.58, sunDir.y)) * (1.0 - night) * (1.0 - storm * 0.82);
+  let skyGolden = mix(vec3f(0.90, 0.48, 0.22), vec3f(0.12, 0.20, 0.44), pow(clamp(r.y, 0.0, 1.0), 0.55));
+  let skyStorm = mix(vec3f(0.14, 0.17, 0.22), vec3f(0.04, 0.05, 0.085), pow(clamp(r.y, 0.0, 1.0), 0.65));
+  let skyNight = mix(vec3f(0.025, 0.045, 0.095), vec3f(0.006, 0.012, 0.036), clamp(r.y, 0.0, 1.0));
+  let skyRefl = mix(mix(mix(skyDay, skyGolden, waterLowSun * 0.75), skyStorm, storm * 0.88), skyNight, night);
+  let cubeRaw = textureSampleLevel(silverFace, linearSampler, r, 0.0).rgb;
+  let cubeOk = all(cubeRaw >= vec3f(0.0)) && all(cubeRaw <= vec3f(64.0));
+  let cubeRefl = select(vec3f(0.0), cubeRaw, cubeOk);
   let hasEnv = step(1e-5, dot(cubeRefl, cubeRefl)) * step(0.5, dynLights.cfg.y);
   let refl = mix(skyRefl, cubeRefl, hasEnv * 0.85);
 
@@ -1167,7 +1173,7 @@ fn vs_gravel(@builtin(vertex_index) vid: u32, @builtin(instance_index) inst: u32
 fn fs_gravel(i: GrOut) -> @location(0) vec4f {
   let sunDir = normalize(cityFxSun[0].xyz);
   let n = normalize(cross(dpdx(i.world), dpdy(i.world)));
-  let night = camera.service.x;
+  let night = clamp(select(0.0, camera.service.x, camera.service.x >= 0.0 && camera.service.x <= 1e4), 0.0, 1.0);
   let ndl = max(0.0, abs(dot(n, sunDir))) * (1.0 - night * 0.85);
   let sky = mix(vec3f(0.36, 0.44, 0.56), vec3f(0.06, 0.09, 0.16), night);
   let lit = i.col * (sky + vec3f(1.85, 1.68, 1.45) * ndl);
@@ -1268,8 +1274,8 @@ fn fs_sky(i: SkyOut) -> @location(0) vec4f {
   let camRight = normalize(cross(camera.forward, camera.up));
   let rd = normalize(camera.forward + camRight * (i.ndc.x * tanHalf * camera.aspect) + camera.up * (i.ndc.y * tanHalf));
   let y = clamp(rd.y, -0.2, 1.0);
-  let night = camera.service.x;
-  let storm = camera.service.y;
+  let night = clamp(select(0.0, camera.service.x, camera.service.x >= 0.0 && camera.service.x <= 1e4), 0.0, 1.0);
+  let storm = clamp(select(0.0, camera.service.y, camera.service.y >= 0.0 && camera.service.y <= 1e4), 0.0, 1.0);
   let flash = camera.service.z;
   let sunDir = normalize(cityFxSun[0].xyz);
   let sunCos = max(0.0, dot(rd, sunDir));
@@ -1683,12 +1689,14 @@ const CUBE_FACES = [
   { forward: [ 0,  0, -1], up: [0, 1,  0], right: [-1, 0,  0] }, // -Z
 ];
 
-export function uploadCubeFaceCamera(device, buffers, origin, faceIdx, camMeta) {
+export function uploadCubeFaceCamera(device, buffers, origin, faceIdx, camMeta = {}) {
   const b = CUBE_FACES[faceIdx % 6];
+  const safe = (v, d = 0) => (Number.isFinite(v) ? v : d);
+  const safeOrigin = [safe(origin?.[0]), safe(origin?.[1]), safe(origin?.[2])];
   const cam = new ArrayBuffer(176);
   const cf = new Float32Array(cam);
   const put3 = (byteOff, v) => { const fi = byteOff / 4; cf[fi] = v[0]; cf[fi + 1] = v[1]; cf[fi + 2] = v[2]; };
-  put3(0, origin);
+  put3(0, safeOrigin);
   put3(16, b.forward);
   put3(32, b.up);
   put3(48, b.right);
@@ -1696,15 +1704,17 @@ export function uploadCubeFaceCamera(device, buffers, origin, faceIdx, camMeta) 
   cf[16] = 1.0;
   cf[17] = 0.2;
   cf[18] = 800;
-  cf[19] = camMeta.time || 0;
+  cf[19] = safe(camMeta.time, 0);
   cf[22] = 256; cf[23] = 256;
   const mv = new Float32Array(computeViewProjection({
-    at: origin, forward: b.forward, up: b.up, right: b.right,
+    at: safeOrigin, forward: b.forward, up: b.up, right: b.right,
     fov: Math.PI * 0.5, aspect: 1.0, near: 0.2, far: 800,
-  }));
+  }, b.right));
   for (let i = 0; i < 16; i++) cf[24 + i] = mv[i];
-  cf[40] = camMeta.nightfall || 0;
-  cf[41] = camMeta.storm || 0;
+  cf[40] = Math.max(0, Math.min(1, safe(camMeta.nightfall, 0)));
+  cf[41] = Math.max(0, Math.min(1, safe(camMeta.storm, 0)));
+  cf[42] = Math.max(0, Math.min(4, safe(camMeta.flash, 0)));
+  cf[43] = camMeta.tideAge != null && Number.isFinite(camMeta.tideAge) ? camMeta.tideAge : -1;
   device.queue.writeBuffer(buffers.cubeCamera, 0, cam);
 }
 
@@ -1725,6 +1735,28 @@ struct Camera {
 @group(0) @binding(2) var<storage, read> cityFxPaint: array<vec4f>;
 @group(0) @binding(3) var<storage, read> cityFxSun: array<vec4f>;
 
+fn cskyHash(p: vec2f) -> f32 {
+  return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453123);
+}
+fn cskyNoise(p: vec2f) -> f32 {
+  let i = floor(p); let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(cskyHash(i), cskyHash(i + vec2f(1.0, 0.0)), u.x),
+    mix(cskyHash(i + vec2f(0.0, 1.0)), cskyHash(i + vec2f(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+fn cskyFbm(p0: vec2f) -> f32 {
+  var p = p0; var v = 0.0; var a = 0.5;
+  for (var i = 0; i < 3; i++) {
+    v += a * cskyNoise(p);
+    p = p * 2.04 + vec2f(17.3, 9.2);
+    a *= 0.5;
+  }
+  return v;
+}
+
 struct SkyOut { @builtin(position) pos: vec4f, @location(0) dir: vec3f }
 @vertex fn vs_csky(@builtin(vertex_index) vi: u32) -> SkyOut {
   let c = array<vec2f, 4>(vec2f(-1., -1.), vec2f(1., -1.), vec2f(-1., 1.), vec2f(1., 1.))[vi % 4u];
@@ -1732,15 +1764,73 @@ struct SkyOut { @builtin(position) pos: vec4f, @location(0) dir: vec3f }
   return SkyOut(vec4f(c, 0.9999, 1.0), rd);
 }
 @fragment fn fs_csky(i: SkyOut) -> @location(0) vec4f {
-  let rd = normalize(i.dir);
+  let rdLen = length(i.dir);
+  let rd = select(vec3f(0.0, 1.0, 0.0), i.dir / rdLen, rdLen > 1e-4 && rdLen < 1e4);
   let y = clamp(rd.y, -0.2, 1.0);
-  let night = camera.service.x;
-  let storm = camera.service.y;
-  let dayCol = mix(vec3f(0.62, 0.76, 0.92), vec3f(0.14, 0.36, 0.74), pow(max(0.0, y), 0.65));
-  let nightCol = mix(vec3f(0.05, 0.08, 0.14), vec3f(0.015, 0.025, 0.06), max(0.0, y));
-  var col = mix(dayCol, nightCol, night);
-  col = mix(col, vec3f(0.28, 0.32, 0.38) * (1.0 - night * 0.75), storm * 0.55);
-  return vec4f(col, 1.0);
+  let night = clamp(select(0.0, camera.service.x, camera.service.x >= 0.0 && camera.service.x <= 1e4), 0.0, 1.0);
+  let storm = clamp(select(0.0, camera.service.y, camera.service.y >= 0.0 && camera.service.y <= 1e4), 0.0, 1.0);
+  let flash = clamp(select(0.0, camera.service.z, camera.service.z >= 0.0 && camera.service.z <= 1e4), 0.0, 1.0);
+  let t = select(0.0, camera.time, camera.time >= 0.0 && camera.time < 1e6);
+
+  let sunRaw = cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0);
+  let sunRawLen = length(sunRaw);
+  let sunDir = select(vec3f(0.45, 0.82, -0.35), sunRaw / sunRawLen, sunRawLen > 1e-4 && sunRawLen < 1e4);
+  let sunCos = clamp(dot(rd, sunDir), 0.0, 1.0);
+
+  let dayZenith = vec3f(0.035, 0.16, 0.58);
+  let dayHorizon = vec3f(0.24, 0.50, 0.86);
+  let stormZenith = vec3f(0.035, 0.05, 0.085);
+  let stormHorizon = vec3f(0.14, 0.17, 0.22);
+  let nightZenith = vec3f(0.006, 0.012, 0.036);
+  let nightHorizon = vec3f(0.025, 0.045, 0.095);
+
+  let lowSun = (1.0 - smoothstep(0.14, 0.58, sunDir.y)) * (1.0 - night) * (1.0 - storm * 0.82);
+  let hMix = pow(1.0 - max(0.0, y), 4.2);
+  let goldenZenith = vec3f(0.045, 0.12, 0.38);
+  let goldenHorizon = mix(vec3f(0.88, 0.46, 0.22), vec3f(0.98, 0.56, 0.24), pow(sunCos, 2.0));
+  let clearDay = mix(mix(dayZenith, goldenZenith, lowSun * 0.65), mix(dayHorizon, goldenHorizon, lowSun * 0.88), hMix);
+  let skyDay = mix(clearDay, mix(stormZenith, stormHorizon, hMix), storm * 0.88);
+  let skyNight = mix(nightZenith, nightHorizon, hMix);
+  var col = mix(skyDay, skyNight, night);
+
+  let sunVis = (1.0 - night * 0.96) * (1.0 - storm * 0.85);
+  col += vec3f(1.0, 0.52, 0.22) * pow(sunCos, 3.0) * 0.32 * lowSun * sunVis;
+  col += vec3f(0.95, 0.68, 0.36) * pow(sunCos, 8.0) * 0.28 * sunVis;
+  col += vec3f(1.0, 0.90, 0.70) * pow(sunCos, 72.0) * 0.75 * sunVis;
+  col += vec3f(2.6, 2.3, 1.8) * smoothstep(0.9988, 0.9995, sunCos) * sunVis;
+
+  if (night > 0.05) {
+    let moonDir = normalize(vec3f(-0.35, 0.52, 0.78));
+    let moonCos = clamp(dot(rd, moonDir), 0.0, 1.0);
+    col += vec3f(0.32, 0.44, 0.68) * pow(moonCos, 28.0) * 0.35 * night * (1.0 - storm * 0.8);
+    col += vec3f(1.1, 1.2, 1.35) * smoothstep(0.9988, 0.9995, moonCos) * night * (1.0 - storm * 0.85);
+  }
+
+  if (rd.y > 0.005) {
+    let uv = rd.xz / (rd.y + 0.18) * 0.48 + vec2f(t * 0.005, t * 0.002);
+    let n1 = cskyFbm(uv * 2.1);
+    let n2 = cskyFbm(uv * 4.5 - vec2f(t * 0.008, 0.0));
+    let cov = mix(0.45, 0.20, storm);
+    let dens = smoothstep(cov, cov + 0.30, n1 * 0.70 + n2 * 0.30) * smoothstep(0.005, 0.055, rd.y);
+    let sunlitAmt = smoothstep(0.35, 0.78, n2 + pow(sunCos, 3.0) * 0.28);
+    let cloudLit = mix(vec3f(1.12, 1.10, 1.08), vec3f(1.18, 0.76, 0.48), lowSun * 0.75);
+    let cloudDay = mix(vec3f(0.48, 0.56, 0.70), cloudLit, sunlitAmt);
+    let cloudStorm = mix(vec3f(0.08, 0.10, 0.14), vec3f(0.24, 0.27, 0.33), sunlitAmt);
+    let cloudNight = vec3f(0.032, 0.048, 0.085);
+    var cloudCol = mix(mix(cloudDay, cloudStorm, storm * 0.90), cloudNight, night);
+    cloudCol += vec3f(0.75, 0.88, 1.0) * flash * (0.45 + 0.55 * n2);
+    col = mix(col, cloudCol, dens * mix(0.76, 0.95, storm));
+  }
+
+  col += vec3f(0.42, 0.52, 0.72) * flash * 0.65;
+  if (rd.y < 0.0) {
+    let groundDay = mix(vec3f(0.11, 0.12, 0.14), vec3f(0.18, 0.12, 0.09), lowSun * 0.55);
+    let groundStorm = vec3f(0.045, 0.055, 0.075) + vec3f(0.16, 0.20, 0.28) * flash;
+    let groundNight = vec3f(0.012, 0.016, 0.026);
+    let groundCol = mix(mix(groundDay, groundStorm, storm * 0.85), groundNight, night);
+    col = mix(col, groundCol, smoothstep(0.0, -0.22, rd.y));
+  }
+  return vec4f(clamp(col, vec3f(0.0025), vec3f(16.0)), 1.0);
 }
 
 struct CityOut {
@@ -1779,24 +1869,42 @@ struct CityOut {
   return o;
 }
 @fragment fn fs_ccity(i: CityOut) -> @location(0) vec4f {
-  let night = camera.service.x;
-  let sunDir = normalize(cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0));
-  let ndl = max(0.0, dot(i.n, sunDir));
+  let night = clamp(select(0.0, camera.service.x, camera.service.x >= 0.0 && camera.service.x <= 1e4), 0.0, 1.0);
+  let storm = clamp(select(0.0, camera.service.y, camera.service.y >= 0.0 && camera.service.y <= 1e4), 0.0, 1.0);
+  let flash = clamp(select(0.0, camera.service.z, camera.service.z >= 0.0 && camera.service.z <= 1e4), 0.0, 1.0);
+  let sunRaw = cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0);
+  let sunRawLen = length(sunRaw);
+  let sunDir = select(vec3f(0.45, 0.82, -0.35), sunRaw / sunRawLen, sunRawLen > 1e-4 && sunRawLen < 1e4);
+  let nLen = length(i.n);
+  let safeN = select(vec3f(0.0, 1.0, 0.0), i.n / nLen, nLen > 1e-4 && nLen < 1e4);
+  let ndl = max(0.0, dot(safeN, sunDir));
+  let lowSun = (1.0 - smoothstep(0.14, 0.58, sunDir.y)) * (1.0 - night) * (1.0 - storm * 0.82);
+
   var base = vec3f(0.45, 0.44, 0.42);
   if (i.mat < 64u) {
     let p = cityFxPaint[i.mat].rgb;
-    if (dot(p, p) > 0.001) { base = p; }
+    if (dot(p, p) > 0.001 && all(p >= vec3f(0.0)) && all(p <= vec3f(16.0))) { base = p; }
   } else {
     base = vec3f(0.24, 0.30, 0.38);
   }
-  var col = base * mix(0.32 + 0.95 * ndl, 0.07 + 0.10 * ndl, night);
-  if (i.mat >= 64u && night > 0.05 && abs(i.n.y) < 0.5) {
+  let hemiDay = mix(vec3f(0.26, 0.30, 0.38), vec3f(0.14, 0.17, 0.22), storm);
+  let hemi = mix(hemiDay, vec3f(0.05, 0.065, 0.11), night);
+  let sunTint = mix(vec3f(1.0, 0.95, 0.88), vec3f(1.32, 0.76, 0.38), lowSun) * (1.0 - storm * 0.72);
+  let direct = sunTint * ndl * mix(0.95, 0.12, night);
+  let flashLit = vec3f(0.45, 0.58, 0.82) * flash * 0.65;
+  var col = base * (hemi + direct + flashLit);
+
+  let winGlow = clamp(night + lowSun * 0.35, 0.0, 1.0);
+  if (i.mat >= 64u && winGlow > 0.05 && abs(safeN.y) < 0.5) {
     let fy = fract(i.at.y / 3.6);
     let fx = fract((i.at.x + i.at.z) / 2.8);
     let win = step(0.25, fy) * step(0.15, fx) * step(fx, 0.85);
-    col += vec3f(0.95, 0.72, 0.42) * win * night * 0.55;
+    let cell = floor(i.at.y / 3.6) * 13.0 + floor((i.at.x + i.at.z) / 2.8) * 7.0;
+    let cool = step(0.70, fract(sin(cell) * 43758.5453));
+    let winCol = mix(vec3f(0.98, 0.74, 0.42), vec3f(0.66, 0.84, 1.02), cool);
+    col += winCol * win * winGlow * 0.62;
   }
-  return vec4f(col, 1.0);
+  return vec4f(clamp(col, vec3f(0.0025), vec3f(16.0)), 1.0);
 }
 `;
   const module = device.createShaderModule({ label: "cubeEnv.builtin", code });
@@ -2208,7 +2316,7 @@ fn skinLocalLighting(p: vec3f, n: vec3f, night: f32) -> vec3f {
 }
 
 @fragment fn fs_skin(o: VOut) -> @location(0) vec4f {
-  let night = camera.service.x;
+  let night = clamp(select(0.0, camera.service.x, camera.service.x >= 0.0 && camera.service.x <= 1e4), 0.0, 1.0);
   let nLen = length(o.nx);
   let nGeo = select(vec3f(0.0, 1.0, 0.0), o.nx / nLen, nLen > 1e-5);
   let mp = o.local;
@@ -2383,7 +2491,9 @@ fn skinLocalLighting(p: vec3f, n: vec3f, night: f32) -> vec3f {
 
   var envRefl = vec3f(0.0);
   if (dynLights.cfg.y > 0.5) {
-    let cube = textureSampleLevel(silverFace, linearSampler, reflect(-viewDir, n), rough * 4.0).rgb;
+    let cubeRaw = textureSampleLevel(silverFace, linearSampler, reflect(-viewDir, n), rough * 4.0).rgb;
+    let cubeOk = all(cubeRaw >= vec3f(0.0)) && all(cubeRaw <= vec3f(64.0));
+    let cube = select(vec3f(0.0), cubeRaw, cubeOk);
     if (dot(cube, cube) > 1e-5) {
       envRefl = cube * fresnel * (1.0 - rough * 0.78) * envAO;
     }

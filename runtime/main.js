@@ -304,6 +304,9 @@ async function boot() {
     const portalFixedPipe = fixedEntry ? createPortalPipeline(device, { name: "fixed", pipeline: fixedEntry.mod.pipeline, vertexAttrs: fixedEntry.vertexAttrs }, fixedEntry.sm, fixedEntry.source, res, depthFormat) : null;
     const cubeEnv = createCubeEnvPipelines(device, res);
     let cubeFaceIdx = 0;
+    let cubeWarmupFaces = 6;
+    let lastCubeNight = camState.night ? 1 : 0;
+    let lastCubeStorm = camState.storm ? 1 : 0;
     say("sky + shadow + portal + water + 256x256 cubemap pipelines ready");
 
     const stageThing = spawnedByKey.get("stage") || { stage: { count: 0, errors: 0 }, slab: { start: 0, draw: 0, facets: 0 } };
@@ -478,9 +481,20 @@ async function boot() {
         wetness: camState.rainWetness,
       });
 
-      // Amortized 1-face every 3 frames 256x256 cubemap update for live reflections
+      // Amortized 1-face every 3 frames 256x256 cubemap update (1-face/frame on load or weather/time shift)
       let cubePass = null;
-      if (camState.reflections && (frameCount % 3 === 0) && cubeEnv && c.liveSolidRows > 0 && res.silverFaceViews) {
+      const curNightTarget = camState.night ? 1 : 0;
+      const curStormTarget = camState.storm ? 1 : 0;
+      if (curNightTarget !== lastCubeNight || curStormTarget !== lastCubeStorm) {
+        lastCubeNight = curNightTarget;
+        lastCubeStorm = curStormTarget;
+        cubeWarmupFaces = 6;
+      }
+      const cubeTransition = cubeWarmupFaces > 0 || cam.flash > 0.2 ||
+        Math.abs(camState.nightBlend - curNightTarget) > 0.02 ||
+        Math.abs(camState.stormBlend - curStormTarget) > 0.02;
+      if (camState.reflections && (cubeTransition || frameCount % 3 === 0) && cubeEnv && c.liveSolidRows > 0 && res.silverFaceViews) {
+        if (cubeWarmupFaces > 0) cubeWarmupFaces--;
         cubeFaceIdx = (cubeFaceIdx + 1) % 6;
         uploadCubeFaceCamera(device, res.buffers, [cam.at[0], Math.max(2.5, cam.at[1]), cam.at[2]], cubeFaceIdx, cam);
         cubePass = {

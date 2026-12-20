@@ -298,6 +298,36 @@ try {
   } else {
     err("shadow frustum edge fade missing in one or more shadow samplers");
   }
+
+  // Verify cubemap reflection sky/city sync (nightfall, storm, flash, sunDir) and face camera upload
+  let cubeCamWritten = null;
+  const fakeCubeDev = { queue: { writeBuffer: (_buf, _off, data) => { cubeCamWritten = new Float32Array(data.slice(0)); } } };
+  drawMod.uploadCubeFaceCamera(fakeCubeDev, { cubeCamera: {} }, [1, 3, -5], 0, { time: 2.5, nightfall: 0.8, storm: 0.6, flash: 0.9, tideAge: NaN });
+  const cubeEnvBlock = drawSrc.slice(drawSrc.indexOf("export function createCubeEnvPipelines"), drawSrc.indexOf("export function renderFrame"));
+  const skyWashBlock = prelude.slice(prelude.indexOf("fn skyWash("), prelude.indexOf("fn daylightIrradiance("));
+  const highriseBlock = prelude.slice(prelude.indexOf("fn highriseFrom("), prelude.indexOf("fn cusp("));
+  // For +X cube face (idx 0), right=[0,0,-1] -> column-major M[0][2] (cf[24 + 8]) must be -1
+  if (
+    cubeCamWritten &&
+    Math.abs(cubeCamWritten[24 + 8] - (-1)) < 1e-4 &&
+    Math.abs(cubeCamWritten[40] - 0.8) < 1e-4 &&
+    Math.abs(cubeCamWritten[41] - 0.6) < 1e-4 &&
+    Math.abs(cubeCamWritten[42] - 0.9) < 1e-4 &&
+    cubeCamWritten[43] === -1 &&
+    cubeEnvBlock.includes("cityFxSun[0]") &&
+    cubeEnvBlock.includes("lowSun") &&
+    cubeEnvBlock.includes("flash") &&
+    cubeEnvBlock.includes("sunRawLen > 1e-4 && sunRawLen < 1e4") &&
+    skyWashBlock.includes("cityFxSun[0]") &&
+    skyWashBlock.includes("lowSun") &&
+    highriseBlock.includes("silverTrace(") &&
+    glbSrc.includes("groundFallback") &&
+    glbSrc.includes("cubeOk")
+  ) {
+    ok("cubemap sky/city reflection sync (nightfall, storm, flash, sunDir) & NaN guards verified");
+  } else {
+    err("cubemap reflection sync or uploadCubeFaceCamera verification failed");
+  }
 } catch (e) {
   err(`skin pipeline check: ${e.message}`);
 }

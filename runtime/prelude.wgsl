@@ -648,10 +648,29 @@ fn cloudN(p: vec2f) -> f32 {
 
 // ---------------------------------------------------------------- look.js
 fn skyWash(dir: vec3f) -> vec3f {
-  let h = clamp(dir.y * 1.15, 0.0, 1.0);
-  let day = mix(vec3f(0.62, 0.75, 0.88), vec3f(0.18, 0.38, 0.72), pow(h, 0.65));
-  let night = mix(vec3f(0.05, 0.08, 0.14), vec3f(0.015, 0.03, 0.07), h);
-  return mix(day, night, nightfall());
+  let dLen = length(dir);
+  let rd = select(vec3f(0.0, 1.0, 0.0), dir / dLen, dLen > 1e-4 && dLen < 1e4);
+  let y = clamp(rd.y, -0.2, 1.0);
+  let night = clamp(select(0.0, nightfall(), nightfall() >= 0.0 && nightfall() <= 1e4), 0.0, 1.0);
+  let storm = clamp(select(0.0, camera.service.y, camera.service.y >= 0.0 && camera.service.y <= 1e4), 0.0, 1.0);
+  let flash = clamp(select(0.0, camera.service.z, camera.service.z >= 0.0 && camera.service.z <= 1e4), 0.0, 1.0);
+  let sunRaw = cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0);
+  let sunRawLen = length(sunRaw);
+  let sunDir = select(vec3f(0.45, 0.82, -0.35), sunRaw / sunRawLen, sunRawLen > 1e-4 && sunRawLen < 1e4);
+  let sunCos = clamp(dot(rd, sunDir), 0.0, 1.0);
+  let lowSun = (1.0 - smoothstep(0.14, 0.58, sunDir.y)) * (1.0 - night) * (1.0 - storm * 0.82);
+  let hMix = pow(1.0 - max(0.0, y), 3.6);
+  let clearDay = mix(
+    mix(vec3f(0.06, 0.22, 0.62), vec3f(0.05, 0.14, 0.40), lowSun * 0.65),
+    mix(vec3f(0.42, 0.62, 0.88), mix(vec3f(0.88, 0.48, 0.24), vec3f(0.98, 0.58, 0.26), pow(sunCos, 2.0)), lowSun * 0.85),
+    hMix
+  );
+  let stormSky = mix(vec3f(0.04, 0.06, 0.095), vec3f(0.15, 0.18, 0.23), hMix);
+  let nightSky = mix(vec3f(0.01, 0.018, 0.048), vec3f(0.032, 0.055, 0.11), hMix);
+  var col = mix(mix(clearDay, stormSky, storm * 0.88), nightSky, night);
+  col += vec3f(0.95, 0.64, 0.34) * pow(sunCos, 8.0) * 0.26 * (1.0 - night * 0.95) * (1.0 - storm * 0.85);
+  col += vec3f(0.42, 0.52, 0.72) * flash * 0.55;
+  return clamp(col, vec3f(0.0), vec3f(16.0));
 }
 fn daylightIrradiance(n: vec3f) -> vec3f {
   let up = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
@@ -660,7 +679,10 @@ fn daylightIrradiance(n: vec3f) -> vec3f {
   return mix(day, night, nightfall());
 }
 fn districtSun(p: vec3f, n: vec3f) -> f32 { return sunlit(p, n); }
-fn stormMirror(r: vec3f) -> vec3f { return skyWash(r); }
+fn stormMirror(r: vec3f) -> vec3f {
+  let flash = clamp(select(0.0, camera.service.z, camera.service.z >= 0.0 && camera.service.z <= 1e4), 0.0, 1.0);
+  return skyWash(r) + vec3f(0.32, 0.42, 0.64) * flash * 0.35;
+}
 
 // ---------------------------------------------------------------- weather.js
 fn cloudCover() -> f32 { return 0.; }
@@ -904,8 +926,8 @@ fn highriseFrom(q: vec3f, axis: u32, m: u32, n: vec3f, bay: vec4f, light: vec3f,
   if (isSpandrel || isMullion) {
     return frameCol * (light + vec3f(0.14, 0.16, 0.20) * (1.0 - dark));
   }
-  // Curtain-wall glass pane: sky reflection + sun glint in daylight, lit office interiors at night
-  let refl = skyWash(reflect(-viewDir, n));
+  // Curtain-wall glass pane: live cubemap + sky reflection + sun glint in daylight, lit office interiors at night
+  let refl = silverTrace(q, reflect(-viewDir, n), 0.10).rgb;
   let fres = 0.12 + 0.72 * pow(1.0 - ndv, 3.2);
   let glassTint = mix(vec3f(0.14, 0.24, 0.34), vec3f(0.20, 0.30, 0.36), h1);
   let sunSpec = pow(max(0.0, dot(reflect(-viewDir, n), normalize(cityFxSun[0].xyz))), 48.0) * sunlightPower() * (1.0 - dark) * 0.85;
@@ -925,7 +947,9 @@ fn tubeInk(d: f32, aa: f32) -> f32 { return 1. - smoothstep(-aa, aa, d); }
 fn silverTrace(p: vec3f, r: vec3f, rough: f32) -> vec4f {
   let sky = skyWash(r);
   if (dynLights.cfg.y < 0.5) { return vec4f(sky, 1.0); }
-  let cubeCol = textureSampleLevel(silverFace, linearSampler, r, 0.0).rgb;
+  let cubeRaw = textureSampleLevel(silverFace, linearSampler, r, 0.0).rgb;
+  let cubeOk = all(cubeRaw >= vec3f(0.0)) && all(cubeRaw <= vec3f(64.0));
+  let cubeCol = select(vec3f(0.0), cubeRaw, cubeOk);
   let hasEnv = step(1e-5, dot(cubeCol, cubeCol));
   let envCol = mix(sky, cubeCol, hasEnv * (1.0 - clamp(rough * 0.85, 0.0, 0.92)));
   return vec4f(envCol, 1.0);

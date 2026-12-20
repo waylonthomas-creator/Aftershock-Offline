@@ -344,10 +344,18 @@ fn fs_car(i: Vout) -> @location(0) vec4f {
 
   // Environment reflection (live street cubemap + automotive clearcoat)
   let r = reflect(-v, n);
-  let skyTop = mix(vec3f(0.14, 0.36, 0.78), vec3f(0.02, 0.04, 0.09), night);
-  let skyHor = mix(vec3f(0.55, 0.72, 0.92), vec3f(0.08, 0.11, 0.18), night);
-  let skyFallback = mix(vec3f(0.12, 0.13, 0.15), mix(skyHor, skyTop, pow(max(0.0, r.y), 0.6)), smoothstep(-0.1, 0.15, r.y)) * (1.0 - storm * 0.45);
-  let cubeCol = textureSampleLevel(silverFace, envSamp, r, 0.0).rgb;
+  let flash = clamp(select(0.0, camera.service.z, camera.service.z >= 0.0 && camera.service.z <= 1e4), 0.0, 1.0);
+  let lowSun = (1.0 - smoothstep(0.14, 0.58, l.y)) * (1.0 - night) * (1.0 - storm * 0.82);
+  let sunCosR = clamp(dot(r, l), 0.0, 1.0);
+  let skyTop = mix(mix(vec3f(0.045, 0.16, 0.58), vec3f(0.045, 0.12, 0.38), lowSun * 0.65), vec3f(0.008, 0.015, 0.04), night);
+  let skyHor = mix(mix(vec3f(0.28, 0.52, 0.86), mix(vec3f(0.88, 0.46, 0.22), vec3f(0.98, 0.56, 0.24), pow(sunCosR, 2.0)), lowSun * 0.88), vec3f(0.028, 0.048, 0.098), night);
+  let stormSky = mix(vec3f(0.14, 0.17, 0.22), vec3f(0.035, 0.05, 0.085), pow(max(0.0, r.y), 0.65));
+  let skyAbove = mix(mix(skyHor, skyTop, pow(max(0.0, r.y), 0.6)), stormSky, storm * 0.88) + vec3f(0.42, 0.52, 0.72) * flash * 0.55;
+  let groundFallback = mix(mix(vec3f(0.11, 0.12, 0.14), vec3f(0.045, 0.055, 0.075), storm * 0.85), vec3f(0.014, 0.018, 0.028), night);
+  let skyFallback = mix(groundFallback, skyAbove, smoothstep(-0.12, 0.10, r.y));
+  let cubeRaw = textureSampleLevel(silverFace, envSamp, r, 0.0).rgb;
+  let cubeOk = all(cubeRaw >= vec3f(0.0)) && all(cubeRaw <= vec3f(64.0));
+  let cubeCol = select(vec3f(0.0), cubeRaw, cubeOk);
   let hasCube = step(1e-5, dot(cubeCol, cubeCol)) * step(0.5, dynLights.cfg.y);
   let envCol = mix(skyFallback, cubeCol, hasCube * (1.0 - rough * 0.75));
 
