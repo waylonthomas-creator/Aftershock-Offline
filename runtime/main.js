@@ -683,6 +683,7 @@ async function boot() {
         width: canvas.width,
         height: canvas.height,
         night: nb,
+        storm: camState.stormBlend,
       });
       renderFrame({
         device, context: ctx, depthView, cubePass,

@@ -1552,7 +1552,7 @@ struct PostParams {
   time: f32,
   texelSize: vec2f,
   night: f32,
-  pad: f32,
+  storm: f32,
 }
 @group(0) @binding(0) var<uniform> params: PostParams;
 @group(0) @binding(1) var sceneTex: texture_2d<f32>;
@@ -1596,12 +1596,69 @@ fn brightKnee(c: vec3f, night: f32) -> vec3f {
   return min(s * (weight / max(l, 1e-4)), vec3f(6.0));
 }
 
+fn gradeExposure(c: vec3f, night: f32, storm: f32) -> vec3f {
+  let safeNight = clamp(select(0.0, night, night >= 0.0 && night <= 1e4), 0.0, 1.0);
+  let safeStorm = clamp(select(0.0, storm, storm >= 0.0 && storm <= 1e4), 0.0, 1.0);
+
+  // Convert sRGB-encoded scene buffer to pseudo-linear light for exposure, shadow-lift & rolloff
+  let safeSrgb = max(c, vec3f(0.0));
+  var lin = select(vec3f(0.0), pow(max(safeSrgb, vec3f(1e-6)), vec3f(2.2)), safeSrgb > vec3f(1e-6));
+
+  // Automatic Day/Night (+ mild storm overcast) exposure curve
+  let dayExp = mix(1.0, 1.07, safeStorm);
+  let nightExp = mix(1.38, 1.46, safeStorm);
+  lin *= mix(dayExp, nightExp, safeNight);
+
+  // Gentle shadow-lift in the toe so night alleys and shadowed curbs stay readable without washing blacks
+  let lum0 = dot(lin, vec3f(0.2126, 0.7152, 0.0722));
+  let toeMask = 1.0 - smoothstep(0.008, 0.26, lum0);
+  let shadowBoost = mix(0.08, 0.30, safeNight);
+  lin *= 1.0 + shadowBoost * toeMask;
+
+  // Subtle cool moonlight floor in deep night shadows while keeping true zero black
+  let deepMask = (1.0 - smoothstep(0.0, 0.075, lum0)) * smoothstep(0.00005, 0.003, lum0);
+  lin += vec3f(0.0014, 0.0020, 0.0036) * safeNight * deepMask;
+
+  // Gentle midtone contrast & balanced saturation
+  let lum1 = max(dot(lin, vec3f(0.2126, 0.7152, 0.0722)), 0.0);
+  let midPivot = mix(0.18, 0.14, safeNight);
+  let contrast = mix(1.03, 1.05, safeNight);
+  let cBlend = smoothstep(0.08, 0.22, lum1) * (1.0 - smoothstep(0.55, 1.10, lum1));
+  let cScale = select(1.0, pow(max(lum1 / max(midPivot, 1e-4), 1e-5), contrast - 1.0), lum1 > 1e-5 && lum1 < 1.2);
+  lin *= mix(1.0, clamp(cScale, 0.90, 1.15), cBlend);
+
+  let lum2 = dot(lin, vec3f(0.2126, 0.7152, 0.0722));
+  let sat = mix(1.04, 1.06, safeNight) * mix(1.0, 0.94, safeStorm * 0.5);
+  lin = max(vec3f(0.0), mix(vec3f(lum2), lin, sat));
+
+  // Smooth C1 highlight roll-off shoulder (prevents harsh >1.0 clipping & hue shifts)
+  let peak = mix(dot(lin, vec3f(0.2126, 0.7152, 0.0722)), max(lin.r, max(lin.g, lin.b)), 0.35);
+  let kneeStart = mix(0.70, 0.66, safeNight);
+  if (peak > kneeStart) {
+    let headroom = 1.0 - kneeStart;
+    let excess = peak - kneeStart;
+    let mappedPeak = kneeStart + (headroom * excess) / (headroom + excess * 0.92);
+    lin *= mappedPeak / max(peak, 1e-4);
+    let desat = clamp((excess / (excess + 2.2)) * 0.32, 0.0, 0.32);
+    let lumAfter = dot(lin, vec3f(0.2126, 0.7152, 0.0722));
+    lin = mix(lin, vec3f(lumAfter), desat);
+  }
+
+  let safeLin = clamp(lin, vec3f(0.0), vec3f(1.0));
+  return select(vec3f(0.0), pow(max(safeLin, vec3f(1e-6)), vec3f(1.0 / 2.2)), safeLin > vec3f(1e-6));
+}
+
 @fragment fn fs_post(v: PostOut) -> @location(0) vec4f {
   var col = sanitize(textureSample(sceneTex, sceneSampler, v.uv).rgb);
   let safeNight = clamp(select(0.0, params.night, params.night >= 0.0 && params.night <= 1e4), 0.0, 1.0);
+  let safeStorm = clamp(select(0.0, params.storm, params.storm >= 0.0 && params.storm <= 1e4), 0.0, 1.0);
+  let safeBloom = clamp(select(0.0, params.bloom, params.bloom >= 0.0 && params.bloom <= 1e4), 0.0, 2.0);
+  let safeVignette = clamp(select(1.0, params.vignette, params.vignette >= 0.0 && params.vignette <= 1e4), 0.0, 2.0);
+  let safeHurt = clamp(select(0.0, params.hurt, params.hurt >= 0.0 && params.hurt <= 1e4), 0.0, 2.0);
+  let safeTime = select(0.0, params.time, params.time >= -1e6 && params.time <= 1e6);
 
   // Dual-radius 13-tap bloom with quadratic soft knee & HDR emissive preservation
-  if (params.bloom > 0.001) {
+  if (safeBloom > 0.001) {
     let t1 = params.texelSize * 2.2;
     let t2 = params.texelSize * 5.8;
     var b = brightKnee(col, safeNight);
@@ -1618,25 +1675,23 @@ fn brightKnee(c: vec3f, night: f32) -> vec3f {
     b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f(-t2.x,  t2.y)).rgb, safeNight) * 0.5;
     b += brightKnee(textureSample(sceneTex, sceneSampler, v.uv + vec2f( t2.x,  t2.y)).rgb, safeNight) * 0.5;
     let bloomGain = mix(0.38, 0.54, safeNight);
-    col += (b / 9.8) * params.bloom * bloomGain;
+    col += (b / 9.8) * safeBloom * bloomGain;
   }
 
-  // Soft HDR highlight roll-off (no double gamma — scene shaders already output sRGB)
-  let luma = dot(col, vec3f(0.2126, 0.7152, 0.0722));
-  if (luma > 1.0) {
-    col = col / (1.0 + (luma - 1.0) * 0.45);
-  }
+  // Day/Night exposure curve, shadow-lift, and smooth highlight roll-off
+  col = gradeExposure(col, safeNight, safeStorm);
 
-  // Subtle radial vignette
+  // Subtle radial vignette (softer at night to avoid crushing corner detail)
   let d = v.uv - vec2f(0.5);
   let r2 = dot(d, d);
-  col *= 1.0 - r2 * 0.48 * params.vignette;
+  let vigStrength = mix(0.42, 0.26, safeNight) * safeVignette;
+  col *= 1.0 - r2 * vigStrength;
 
   // Zombies crimson damage / low-HP wash
-  if (params.hurt > 0.001) {
+  if (safeHurt > 0.001) {
     let edge = smoothstep(0.10, 0.52, r2);
-    let pulse = 0.85 + 0.15 * sin(params.time * 7.0);
-    let wash = clamp(edge * params.hurt * pulse * 0.85, 0.0, 0.78);
+    let pulse = 0.85 + 0.15 * sin(safeTime * 7.0);
+    let wash = clamp(edge * safeHurt * pulse * 0.85, 0.0, 0.78);
     col = mix(col, vec3f(0.62, 0.04, 0.05), wash);
   }
 
@@ -1677,10 +1732,21 @@ export function rebuildPostBindGroup(device, postState, sceneColorView) {
   });
 }
 
-export function uploadPostParams(device, postState, { bloom = 1, vignette = 1, hurt = 0, time = 0, width = 1280, height = 720, night = 0 }) {
+export function uploadPostParams(device, postState, { bloom = 1, vignette = 1, hurt = 0, time = 0, width = 1280, height = 720, night = 0, storm = 0 }) {
   if (!postState) return;
-  const safeNight = Number.isFinite(night) ? Math.max(0, Math.min(1, night)) : 0;
-  const f = new Float32Array([bloom, vignette, hurt, time, 1 / Math.max(1, width), 1 / Math.max(1, height), safeNight, 0]);
+  const safeNum = (v, d = 0) => (Number.isFinite(v) ? v : d);
+  const safeNight = Math.max(0, Math.min(1, safeNum(night, 0)));
+  const safeStorm = Math.max(0, Math.min(1, safeNum(storm, 0)));
+  const f = new Float32Array([
+    Math.max(0, safeNum(bloom, 1)),
+    Math.max(0, Math.min(2, safeNum(vignette, 1))),
+    Math.max(0, Math.min(2, safeNum(hurt, 0))),
+    safeNum(time, 0),
+    1 / Math.max(1, safeNum(width, 1280)),
+    1 / Math.max(1, safeNum(height, 720)),
+    safeNight,
+    safeStorm,
+  ]);
   device.queue.writeBuffer(postState.uniformBuf, 0, f);
 }
 

@@ -385,6 +385,39 @@ try {
   } else {
     err("frame-budget profiling guard or zero-count filter check failed");
   }
+
+  // Verify post-process color grading, Day/Night exposure curve, shadow-lift, highlight rolloff, and storm param
+  let gradePostWritten = null;
+  const fakeGradeDev = { queue: { writeBuffer: (_buf, _off, data) => { gradePostWritten = new Float32Array(data.buffer.slice(0)); } } };
+  drawMod.uploadPostParams(fakeGradeDev, { uniformBuf: {} }, { bloom: NaN, vignette: NaN, hurt: NaN, time: NaN, night: 1.5, storm: NaN, width: 0, height: 0 });
+  const nanClampedOk = gradePostWritten
+    && gradePostWritten[0] === 1
+    && gradePostWritten[1] === 1
+    && gradePostWritten[2] === 0
+    && gradePostWritten[3] === 0
+    && gradePostWritten[4] === 1
+    && gradePostWritten[5] === 1
+    && gradePostWritten[6] === 1
+    && gradePostWritten[7] === 0;
+  drawMod.uploadPostParams(fakeGradeDev, { uniformBuf: {} }, { bloom: 1, night: 0.9, storm: 0.65, width: 1280, height: 720 });
+  const postBlock = drawSrc.slice(drawSrc.indexOf("export function createPostPipeline"), drawSrc.indexOf("export function rebuildPostBindGroup"));
+  if (
+    nanClampedOk &&
+    gradePostWritten &&
+    Math.abs(gradePostWritten[6] - 0.9) < 1e-5 &&
+    Math.abs(gradePostWritten[7] - 0.65) < 1e-5 &&
+    postBlock.includes("storm: f32") &&
+    postBlock.includes("fn gradeExposure(c: vec3f, night: f32, storm: f32)") &&
+    postBlock.includes("toeMask") &&
+    postBlock.includes("kneeStart") &&
+    postBlock.includes("mappedPeak") &&
+    postBlock.includes("gradeExposure(col, safeNight, safeStorm)") &&
+    mainSrc.includes("storm: camState.stormBlend")
+  ) {
+    ok("post-process color grading, Day/Night exposure curve, shadow-lift & highlight rolloff verified");
+  } else {
+    err("post-process color grading / exposure balance verification failed");
+  }
 } catch (e) {
   err(`skin pipeline check: ${e.message}`);
 }
