@@ -24,7 +24,7 @@ This file is the living backlog for the **Aftershock Continual Graphics & Stabil
 - [x] **GPU Memory & Draw-Call Profiling Guard**: Add a lightweight frame-budget guard in `runtime/main.js` that tracks `liveSolidRows`, `liveLooseRows`, `skinBlockCount`, and active GLB draw calls, and skips redundant zero-count passes cleanly.
 - [x] **Post-Process Color Grading & Exposure Balance**: Add subtle automatic Day/Night exposure curve and gentle shadow-lift / highlight-rolloff in `fs_post` (`runtime/draw.mjs`) so Night scenes remain readable without crushing detail.
 - [x] **Water Shore Foam & Caustics Polish**: Enhance `createWaterPipeline` (`runtime/draw.mjs`) with subtle depth/time-animated wave sparkle, night moonlight specular path, and storm choppiness scaling.
-- [ ] **WebGPU Resilience & Shader Regression Coverage**: Expand `runtime/test.mjs` to validate WGSL reserved-word absence across all inline shaders in `draw.mjs` and `glb.mjs` (catching issues like `meta` before browser runtime).
+- [x] **WebGPU Resilience & Shader Regression Coverage**: Expand `runtime/test.mjs` to validate WGSL reserved-word absence across all inline shaders in `draw.mjs` and `glb.mjs` (catching issues like `meta` before browser runtime).
 
 ## Automation Run Log
 | Date | Item | Commit | Tests | Browser Check |
@@ -40,3 +40,4 @@ This file is the living backlog for the **Aftershock Continual Graphics & Stabil
 | 2026-12-20 | GPU Memory & Draw-Call Profiling Guard | feat(auto): add frame-budget profiling guard and skip zero-count passes | 48 passed, 0 failed | 0 GPU/console/page/HTTP errors via headless CDP day check (86 FPS) |
 | 2026-12-22 | Post-Process Color Grading & Exposure Balance | feat(auto): add Day/Night exposure curve, shadow-lift, and smooth highlight rolloff | 49 passed, 0 failed | 0 GPU/console/page/HTTP errors via headless CDP day (165 FPS) & storm (148 FPS) checks |
 | 2026-12-25 | Water Shore Foam & Caustics Polish | feat(auto): add water shore foam, caustics, wave sparkle, moonlight specular, and storm choppiness | 50 passed, 0 failed | 0 GPU/console/page/HTTP errors via headless CDP map 2 (60 FPS) & map 4 storm (60 FPS) checks |
+| 2026-12-25 | WebGPU Resilience & Shader Regression Coverage | feat(auto): validate WGSL reserved words and inline shader pipelines in test.mjs | 62 passed, 0 failed | 0 GPU/console/page/HTTP errors via headless CDP map 2 check (60 FPS) |

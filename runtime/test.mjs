@@ -5,6 +5,8 @@
  *   2. WGSL shader composition across all world.yml tools + Zombies shaders
  *   3. GLB binary parser across all models in runtime/models/
  *   4. World boot sanity via verify.mjs
+ *   5. Dead Air Story catalogue, Garage config, Gamepad & fitted skin checks
+ *   6. WGSL reserved-word absence & WebGPU shader/pipeline resilience across draw.mjs, glb.mjs & composed shaders
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -15,7 +17,7 @@ import { installStubs, loadGlobals, declareGlobals } from "./stubs.mjs";
 import { Host, installGlobal } from "./gpu.mjs";
 import { Scheduler } from "./scheduler.mjs";
 import { compose, buildHeightFogWgsl } from "./render.mjs";
-import { parseGLB } from "./glb.mjs";
+import { parseGLB, createGlbCarRenderer } from "./glb.mjs";
 
 const runtimeDir = path.dirname(fileURLToPath(import.meta.url));
 const srcDir = path.resolve(runtimeDir, "../aftershock-src");
@@ -69,6 +71,7 @@ const prelude = fs.readFileSync(path.join(runtimeDir, "prelude.wgsl"), "utf8");
 const resourcesSet = new Set([...prelude.matchAll(/var\s*<[^>]*>\s+([\w$]+)\s*:/g)].map(m => m[1]));
 
 let composedCount = 0;
+const composedShaders = [];
 for (const t of report.loaded.map(l => l.name)) {
   const mod = report.modules.get(t);
   if (!mod?.shader) continue;
@@ -81,6 +84,7 @@ for (const t of report.loaded.map(l => l.name)) {
       err(`compose core shader ${t}`);
     } else {
       composedCount++;
+      composedShaders.push({ label: `core:${t}`, code: c.source });
     }
   }
 }
@@ -99,6 +103,7 @@ for (const zPath of [
     if (!c || !c.source.includes("@vertex") || !c.source.includes("@fragment")) {
       err(`compose ${zPath}`);
     } else {
+      composedShaders.push({ label: `zombies:${zPath}`, code: c.source });
       ok(`compose ${zPath}`);
     }
   } catch (e) {
@@ -436,6 +441,206 @@ try {
     ok("water shore foam, caustics, wave sparkle, moonlight specular & storm choppiness verified");
   } else {
     err("water shore foam / caustics / moonlight / storm choppiness verification failed");
+  }
+
+  console.log("\n7. Validating WGSL reserved words & WebGPU shader/pipeline resilience...");
+  // Complete W3C WGSL reserved-word list (Section "Reserved Words")
+  const WGSL_RESERVED = new Set([
+    "abstract", "active", "alignas", "alignof", "as", "asm", "assert", "async", "attribute", "auto", "await",
+    "become", "cast", "catch", "class", "co_await", "co_return", "co_yield", "coherent", "column_major",
+    "common", "compile", "compile_fragment", "concept", "const_cast", "consteval", "constexpr", "constinit",
+    "crate", "debugger", "decltype", "delete", "demote", "demote_to_helper", "do", "dynamic_cast", "enum",
+    "explicit", "export", "extends", "extern", "external", "fallthrough", "filter", "final", "finally",
+    "friend", "from", "fxgroup", "get", "goto", "groupshared", "highp", "impl", "implements", "import",
+    "inline", "instanceof", "interface", "layout", "lowp", "macro", "macro_rules", "match", "mediump",
+    "meta", "mod", "module", "move", "mut", "mutable", "namespace", "new", "nil", "noexcept", "noinline",
+    "nointerpolation", "noperspective", "null", "nullptr", "of", "operator", "package", "packoffset",
+    "partition", "pass", "patch", "pixelfragment", "precise", "precision", "premerge", "priv", "protected",
+    "pub", "public", "readonly", "ref", "regardless", "register", "reinterpret_cast", "require", "resource",
+    "restrict", "self", "set", "shared", "sizeof", "smooth", "snorm", "static", "static_assert",
+    "static_cast", "std", "subroutine", "super", "target", "template", "this", "thread_local", "throw",
+    "trait", "try", "type", "typedef", "typeid", "typename", "typeof", "union", "unless", "unorm", "unsafe",
+    "unsized", "use", "using", "varying", "virtual", "volatile", "wgsl", "where", "with", "writeonly", "yield",
+  ]);
+
+  const stripWgslComments = src => {
+    let out = "";
+    let i = 0;
+    let blockDepth = 0;
+    while (i < src.length) {
+      if (blockDepth > 0) {
+        if (src[i] === "/" && src[i + 1] === "*") { blockDepth++; i += 2; continue; }
+        if (src[i] === "*" && src[i + 1] === "/") { blockDepth--; i += 2; continue; }
+        if (src[i] === "\n") out += "\n";
+        i++;
+        continue;
+      }
+      if (src[i] === "/" && src[i + 1] === "/") {
+        while (i < src.length && src[i] !== "\n") i++;
+        continue;
+      }
+      if (src[i] === "/" && src[i + 1] === "*") {
+        blockDepth = 1; i += 2; continue;
+      }
+      out += src[i++];
+    }
+    return out;
+  };
+
+  const findWgslErrors = (label, src) => {
+    const issues = [];
+    if (typeof src !== "string" || !src.trim()) return [`${label}: empty shader source`];
+    const clean = stripWgslComments(src);
+    const lines = clean.split("\n");
+    for (let ln = 0; ln < lines.length; ln++) {
+      for (const m of lines[ln].matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
+        if (WGSL_RESERVED.has(m[1])) issues.push(`${label} line ${ln + 1}: WGSL reserved word '${m[1]}'`);
+        else if (m[1] === "undefined" || m[1] === "NaN") issues.push(`${label} line ${ln + 1}: unexpanded JS token '${m[1]}'`);
+      }
+    }
+    const stack = [];
+    const pairs = { "{": "}", "(": ")", "[": "]" };
+    const closeToOpen = { "}": "{", ")": "(", "]": "[" };
+    for (let i = 0; i < clean.length; i++) {
+      const ch = clean[i];
+      if (pairs[ch]) stack.push(ch);
+      else if (closeToOpen[ch]) {
+        if (stack.pop() !== closeToOpen[ch]) {
+          issues.push(`${label}: unbalanced '${ch}' delimiter`);
+          break;
+        }
+      }
+    }
+    if (stack.length) issues.push(`${label}: unclosed '${stack[stack.length - 1]}' delimiter`);
+    return issues;
+  };
+
+  // Self-test that validator catches reserved words (including `meta`), unexpanded JS tokens, and unbalanced braces while ignoring comments
+  const metaCatch = findWgslErrors("synth.meta", "// meta of from\n/* nested /* filter */ mod */\nstruct S { meta: u32 }");
+  const fromCatch = findWgslErrors("synth.from", "fn f() { let from = 1.0; }");
+  const undefCatch = findWgslErrors("synth.undef", "fn f() -> f32 { return undefined; }");
+  const commentOk = findWgslErrors("synth.ok", "// meta from of filter pass\n/* /* match static */ */\nfn f(x: f32) -> f32 { return x; }");
+  if (
+    metaCatch.some(x => x.includes("'meta'")) &&
+    fromCatch.some(x => x.includes("'from'")) &&
+    undefCatch.some(x => x.includes("'undefined'")) &&
+    commentOk.length === 0
+  ) {
+    ok("WGSL validator catches reserved words (meta, from), undefined interpolations, and skips comments");
+  } else {
+    err("WGSL validator self-test failed");
+  }
+
+  // Capture all inline WGSL shaders & render pipelines from draw.mjs and glb.mjs using a mock WebGPU device
+  globalThis.GPUBufferUsage ??= { UNIFORM: 1, COPY_DST: 2, STORAGE: 4, VERTEX: 8, INDEX: 16 };
+  globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+  globalThis.GPUTextureUsage ??= { COPY_DST: 1, TEXTURE_BINDING: 2, STORAGE_BINDING: 4, RENDER_ATTACHMENT: 8 };
+
+  const capturedShaders = [];
+  const capturedPipelines = [];
+  const mockGpuDev = {
+    createShaderModule: ({ label, code }) => {
+      const m = { label, code };
+      capturedShaders.push(m);
+      return m;
+    },
+    createBindGroupLayout: desc => ({ ...desc }),
+    createBindGroup: desc => ({ ...desc }),
+    createPipelineLayout: desc => ({ ...desc }),
+    createRenderPipeline: desc => {
+      capturedPipelines.push(desc);
+      return desc;
+    },
+    createBuffer: ({ size }) => ({ size }),
+    createTexture: () => ({ createView: () => ({}) }),
+    createSampler: () => ({}),
+    queue: { writeBuffer: () => {}, writeTexture: () => {} },
+  };
+
+  const mockRes = drawMod.buildBindGroups(mockGpuDev);
+  drawMod.createWaterPipeline(mockGpuDev, mockRes, "rgba16float", "depth24plus");
+  drawMod.createGravelPipeline(mockGpuDev, mockRes, "rgba16float", "depth24plus");
+  drawMod.createSkyPipeline(mockGpuDev, mockRes, "rgba16float", "depth24plus");
+  drawMod.createPostPipeline(mockGpuDev, "bgra8unorm");
+  drawMod.createCubeEnvPipelines(mockGpuDev, mockRes);
+  drawMod.createSkinPipeline(mockGpuDev, mockRes, "rgba16float", "depth24plus");
+  drawMod.createSkinShadowPipeline(mockGpuDev, mockRes);
+  createGlbCarRenderer(mockGpuDev, mockRes, "rgba16float", "depth24plus");
+
+  const expectedInlineLabels = [
+    "water.builtin", "gravel.builtin", "sky.builtin", "post.builtin",
+    "cubeEnv.builtin", "skin.pbr", "skin.shadow", "glb.car",
+  ];
+  const drawModuleCalls = (drawSrc.match(/\bcreateShaderModule\s*\(/g) || []).length;
+  const glbModuleCalls = (glbSrc.match(/\bcreateShaderModule\s*\(/g) || []).length;
+  const capturedLabels = capturedShaders.map(s => s.label);
+  const allInlineCaptured = expectedInlineLabels.every(l => capturedLabels.includes(l))
+    && capturedShaders.length === drawModuleCalls + glbModuleCalls;
+  if (allInlineCaptured) {
+    ok(`captured all ${capturedShaders.length} inline WGSL shaders from draw.mjs (${drawModuleCalls}) & glb.mjs (${glbModuleCalls})`);
+  } else {
+    err(`inline shader capture mismatch: got [${capturedLabels.join(", ")}], expected ${drawModuleCalls + glbModuleCalls} total`);
+  }
+
+  for (const s of capturedShaders) {
+    const issues = findWgslErrors(s.label, s.code);
+    if (issues.length === 0) {
+      ok(`WGSL reserved-word & syntax guard: ${s.label} (${s.code.split("\n").length} lines)`);
+    } else {
+      err(`${s.label}: ${issues.slice(0, 5).join("; ")}`);
+    }
+  }
+
+  let pipeOk = 0;
+  const pipeIssues = [];
+  for (const p of capturedPipelines) {
+    const vm = p.vertex?.module;
+    const ve = p.vertex?.entryPoint;
+    const fm = p.fragment?.module;
+    const fe = p.fragment?.entryPoint;
+    const hasV = vm && new RegExp(`@vertex[\\s\\S]{0,40}?fn\\s+${ve}\\s*\\(`).test(vm.code);
+    const hasF = !p.fragment || (fm && new RegExp(`@fragment[\\s\\S]{0,40}?fn\\s+${fe}\\s*\\(`).test(fm.code));
+    if (!hasV) pipeIssues.push(`${p.label}: missing @vertex fn ${ve}`);
+    if (!hasF) pipeIssues.push(`${p.label}: missing @fragment fn ${fe}`);
+
+    const bgls = p.layout?.bindGroupLayouts || [];
+    const layoutKeys = new Set();
+    bgls.forEach((bgl, g) => {
+      for (const entry of (bgl.entries || [])) {
+        const key = `${g}:${entry.binding}`;
+        if (layoutKeys.has(key)) pipeIssues.push(`${p.label}: duplicate binding ${key}`);
+        layoutKeys.add(key);
+      }
+    });
+    if (p.fragment && vm?.code) {
+      for (const m of vm.code.matchAll(/@group\((\d+)\)\s*@binding\((\d+)\)/g)) {
+        const key = `${m[1]}:${m[2]}`;
+        if (!layoutKeys.has(key)) pipeIssues.push(`${p.label}: shader binding ${key} missing from pipeline layout`);
+      }
+    } else if (!layoutKeys.has("0:0")) {
+      pipeIssues.push(`${p.label}: shadow pipeline missing group 0 binding 0`);
+    }
+    if (hasV && hasF) pipeOk++;
+  }
+  if (pipeIssues.length === 0 && pipeOk === capturedPipelines.length && pipeOk >= 10) {
+    ok(`verified entry points & bind-group layouts across all ${pipeOk} inline render pipelines`);
+  } else {
+    err(`inline pipeline validation issues: ${pipeIssues.join("; ")}`);
+  }
+
+  const extraWgslSources = [
+    { label: "prelude.wgsl", code: prelude },
+    { label: "buildHeightFogWgsl", code: buildHeightFogWgsl("regressionTestFog", { returnVec4: true }) },
+    ...composedShaders,
+  ];
+  const extraIssues = [];
+  for (const item of extraWgslSources) {
+    extraIssues.push(...findWgslErrors(item.label, item.code));
+  }
+  if (extraIssues.length === 0) {
+    ok(`WGSL reserved-word & delimiter guard passed across prelude.wgsl, heightFog, and ${composedShaders.length} composed shaders`);
+  } else {
+    err(`composed/prelude WGSL issues: ${extraIssues.slice(0, 5).join("; ")}`);
   }
 } catch (e) {
   err(`skin pipeline check: ${e.message}`);
