@@ -71,16 +71,22 @@ export function createHudController() {
       applySettingsToState(settings, { camState, s, el });
     }
 
+    function releaseInputs() {
+      camState.keys.clear();
+      camState.mouseDownL = false;
+      camState.mouseDownR = false;
+      camState.dragging = false;
+    }
+
+    window.addEventListener("blur", releaseInputs);
+
     function setPaused(open) {
       const modal = el("pauseModal");
       if (!modal) return;
       modal.classList.toggle("open", open);
       camState.paused = !!open;
       if (open) {
-        camState.keys.clear();
-        camState.mouseDownL = false;
-        camState.mouseDownR = false;
-        camState.dragging = false;
+        releaseInputs();
         el("actionsMenu")?.classList.remove("open");
         if (document.pointerLockElement === canvas) document.exitPointerLock?.();
         renderRecordsTable();
@@ -511,9 +517,11 @@ export function createHudController() {
     });
     canvas.addEventListener("contextmenu", e => e.preventDefault());
     window.addEventListener("mouseup", e => {
-      camState.dragging = false;
+      if (e.button === 0) {
+        camState.dragging = false;
+        camState.mouseDownL = false;
+      }
       if (e.button === 2) camState.mouseDownR = false;
-      else camState.mouseDownL = false;
     });
     window.addEventListener("mousemove", e => {
       if (camState.paused) return;
