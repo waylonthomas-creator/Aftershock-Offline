@@ -443,6 +443,31 @@ try {
     err("water shore foam / caustics / moonlight / storm choppiness verification failed");
   }
 
+  // Verify storm weather prelude sync (cloudCover, downpour, wetFilm, lightningFlash, stormTime, coastGold, rainStrike, sunlightPower)
+  const weatherBlock = prelude.slice(prelude.indexOf("fn cloudCover("), prelude.indexOf("// ---------------------------------------------------------------- stone.js"));
+  const sunlightBlock = prelude.slice(prelude.indexOf("fn sunlightPower("), prelude.indexOf("fn cityFxHash("));
+  const flowShader = composedShaders.find(s => s.label === "core:flow")?.code || "";
+  const panesShader = composedShaders.find(s => s.label === "core:panes")?.code || "";
+  if (
+    weatherBlock.includes("cityFxWeather[1].x") &&
+    weatherBlock.includes("cityFxWeather[1].z") &&
+    weatherBlock.includes("cityFxWeather[1].w") &&
+    weatherBlock.includes("cityFxWeather[2].w") &&
+    weatherBlock.includes("cityFxWeather[3].x") &&
+    weatherBlock.includes("dynLights.cfg.w") &&
+    weatherBlock.includes("safeCycle") &&
+    !weatherBlock.includes("return 0.;") &&
+    !weatherBlock.includes("return vec3f(0.);") &&
+    sunlightBlock.includes("cloudCover()") &&
+    flowShader.includes("downpour()") &&
+    flowShader.includes("rainStrike(") &&
+    panesShader.includes("wetFilm()")
+  ) {
+    ok("storm weather prelude sync (rain, splashes, lightning, wetFilm, cloudCover, coastGold) verified");
+  } else {
+    err("storm weather prelude sync verification failed");
+  }
+
   console.log("\n7. Validating WGSL reserved words & WebGPU shader/pipeline resilience...");
   // Complete W3C WGSL reserved-word list (Section "Reserved Words")
   const WGSL_RESERVED = new Set([

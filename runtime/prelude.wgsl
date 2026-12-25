@@ -375,7 +375,11 @@ fn sunlit(p: vec3f, n: vec3f) -> f32 {
   let pcf = select(1.0, clamp(vis / 9.0, 0.0, 1.0), vis >= 0.0 && vis <= 9.0);
   return mix(1.0, pcf, fade);
 }
-fn sunlightPower() -> f32 { return mix(1.0, 0.12, camera.service.x); }
+fn sunlightPower() -> f32 {
+  let night = clamp(select(0.0, camera.service.x, camera.service.x >= 0.0 && camera.service.x <= 1e4), 0.0, 1.0);
+  let cover = cloudCover();
+  return mix(1.0, 0.28, cover) * mix(1.0, 0.12, night);
+}
 fn cityFxHash(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453); }
 fn sprayBlade(uv: vec2f, choice: f32, footprint: f32) -> vec3f { return vec3f(uv, 0.); }
 fn blade(uv: vec2f, choice: f32) -> vec3f { return vec3f(uv, 0.); }
@@ -653,7 +657,7 @@ fn skyWash(dir: vec3f) -> vec3f {
   let y = clamp(rd.y, -0.2, 1.0);
   let night = clamp(select(0.0, nightfall(), nightfall() >= 0.0 && nightfall() <= 1e4), 0.0, 1.0);
   let storm = clamp(select(0.0, camera.service.y, camera.service.y >= 0.0 && camera.service.y <= 1e4), 0.0, 1.0);
-  let flash = clamp(select(0.0, camera.service.z, camera.service.z >= 0.0 && camera.service.z <= 1e4), 0.0, 1.0);
+  let flash = clamp(lightningFlash(), 0.0, 1.0);
   let sunRaw = cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0);
   let sunRawLen = length(sunRaw);
   let sunDir = select(vec3f(0.45, 0.82, -0.35), sunRaw / sunRawLen, sunRawLen > 1e-4 && sunRawLen < 1e4);
@@ -680,24 +684,57 @@ fn daylightIrradiance(n: vec3f) -> vec3f {
 }
 fn districtSun(p: vec3f, n: vec3f) -> f32 { return sunlit(p, n); }
 fn stormMirror(r: vec3f) -> vec3f {
-  let flash = clamp(select(0.0, camera.service.z, camera.service.z >= 0.0 && camera.service.z <= 1e4), 0.0, 1.0);
+  let flash = clamp(lightningFlash(), 0.0, 1.0);
   return skyWash(r) + vec3f(0.32, 0.42, 0.64) * flash * 0.35;
 }
 
 // ---------------------------------------------------------------- weather.js
-fn cloudCover() -> f32 { return 0.; }
-fn zombieNight() -> bool { return false; }
-fn downpour() -> f32 { return 0.; }
-fn wetFilm() -> f32 { return 0.; }
-fn lightningFlash() -> f32 { return 0.; }
-fn stormTime() -> f32 { return 0.; }
-fn coastGold() -> f32 { return 0.; }
+fn cloudCover() -> f32 {
+  let w = select(0.0, cityFxWeather[1].x, cityFxWeather[1].x >= 0.0 && cityFxWeather[1].x <= 1e4);
+  let s = select(0.0, camera.service.y, camera.service.y >= 0.0 && camera.service.y <= 1e4);
+  return clamp(max(w, s), 0.0, 1.0);
+}
+fn zombieNight() -> bool {
+  return cityFxWeather[61].x > 0.5 || camera.service.x > 0.5;
+}
+fn downpour() -> f32 {
+  return clamp(select(0.0, cityFxWeather[1].z, cityFxWeather[1].z >= 0.0 && cityFxWeather[1].z <= 1e4), 0.0, 1.0);
+}
+fn wetFilm() -> f32 {
+  let w = select(0.0, cityFxWeather[1].w, cityFxWeather[1].w >= 0.0 && cityFxWeather[1].w <= 1e4);
+  let d = select(0.0, dynLights.cfg.w, dynLights.cfg.w >= 0.0 && dynLights.cfg.w <= 1e4);
+  return clamp(max(w, d), 0.0, 1.0);
+}
+fn lightningFlash() -> f32 {
+  let w = select(0.0, cityFxWeather[2].w, cityFxWeather[2].w >= 0.0 && cityFxWeather[2].w <= 1e4);
+  let c = select(0.0, camera.service.z, camera.service.z >= 0.0 && camera.service.z <= 1e4);
+  return clamp(max(w, c), 0.0, 2.0);
+}
+fn stormTime() -> f32 {
+  let wt = cityFxWeather[3].x;
+  let ct = select(0.0, camera.time, camera.time >= 0.0 && camera.time < 1e7);
+  return select(ct, wt, wt > 0.0 && wt < 1e7);
+}
+fn coastGold() -> f32 {
+  let w = select(0.0, cityFxWeather[67].w, cityFxWeather[67].w >= 0.0 && cityFxWeather[67].w <= 1e4);
+  let sunRaw = cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0);
+  let sunRawLen = length(sunRaw);
+  let sunDir = select(vec3f(0.45, 0.82, -0.35), sunRaw / sunRawLen, sunRawLen > 1e-4 && sunRawLen < 1e4);
+  let night = clamp(select(0.0, camera.service.x, camera.service.x >= 0.0 && camera.service.x <= 1e4), 0.0, 1.0);
+  let lowSun = (1.0 - smoothstep(0.14, 0.58, sunDir.y)) * (1.0 - night) * (1.0 - cloudCover() * 0.82);
+  return clamp(max(w, lowSun), 0.0, 1.0);
+}
 fn citySky() -> f32 { return 1.; }
 fn aces(x: vec3f) -> vec3f {
   return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
 }
 fn exposedToSky(p: vec3f) -> f32 { return 1.; }
-fn rainStrike(cell: vec2f, cycle: f32) -> vec3f { return vec3f(0.); }
+fn rainStrike(cell: vec2f, cycle: f32) -> vec3f {
+  let safeCycle = select(0.0, cycle, cycle >= -1e6 && cycle <= 1e6);
+  let t = safeCycle + cityFxHash(cell + vec2f(9.28, -0.34));
+  let kCell = cell + floor(t) * vec2f(41.6, 59.07);
+  return vec3f(0.392 * vec2f(cityFxHash(kCell), cityFxHash(kCell + 0.374)), fract(t));
+}
 
 // ---------------------------------------------------------------- stone.js
 fn towerPaint(at: vec3f, nx: vec3f, key: u32, entry: vec4u, light: vec3f) -> vec3f { return vec3f(.5); }
@@ -901,7 +938,9 @@ fn burstLight(p: vec3f, n: vec3f, ray: vec3f, base: vec3f, specular: vec3f, roug
 fn tubeMaterial(q: vec3f, N: vec3f, at: vec3f, props: vec3f, muzzle: f32) -> vec3f { return vec3f(.4); }
 fn highriseFrom(q: vec3f, axis: u32, m: u32, n: vec3f, bay: vec4f, light: vec3f, observer: vec3f) -> vec3f {
   let dark = nightfall();
-  let viewDir = normalize(observer - q);
+  let toObs = observer - q;
+  let obsLen = length(toObs);
+  let viewDir = select(vec3f(0.0, 0.0, 1.0), toObs / obsLen, obsLen > 1e-4 && obsLen < 1e6);
   let ndv = clamp(dot(n, viewDir), 0.0, 1.0);
   if (axis == 1u) {
     // Roof slab / penthouse trim
@@ -930,7 +969,10 @@ fn highriseFrom(q: vec3f, axis: u32, m: u32, n: vec3f, bay: vec4f, light: vec3f,
   let refl = silverTrace(q, reflect(-viewDir, n), 0.10).rgb;
   let fres = 0.12 + 0.72 * pow(1.0 - ndv, 3.2);
   let glassTint = mix(vec3f(0.14, 0.24, 0.34), vec3f(0.20, 0.30, 0.36), h1);
-  let sunSpec = pow(max(0.0, dot(reflect(-viewDir, n), normalize(cityFxSun[0].xyz))), 48.0) * sunlightPower() * (1.0 - dark) * 0.85;
+  let sunRaw = cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0);
+  let sunRawLen = length(sunRaw);
+  let sunDir = select(vec3f(0.45, 0.82, -0.35), sunRaw / sunRawLen, sunRawLen > 1e-4 && sunRawLen < 1e4);
+  let sunSpec = pow(max(0.0, dot(reflect(-viewDir, n), sunDir)), 48.0) * sunlightPower() * (1.0 - dark) * 0.85;
   var col = mix(glassTint * (light * 0.85 + vec3f(0.16, 0.20, 0.26)), refl, fres * 0.78) + vec3f(1.0, 0.94, 0.84) * sunSpec;
   // Nighttime lit office bays (clustered warm/cool bands)
   let bandLit = step(0.42, cityFxHash(vec2f(floor(bayIdx * 0.25), floorIdx + f32(m) * 7.0)));
