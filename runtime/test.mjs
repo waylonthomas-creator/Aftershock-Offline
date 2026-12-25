@@ -418,6 +418,25 @@ try {
   } else {
     err("post-process color grading / exposure balance verification failed");
   }
+
+  // Verify water shore foam, caustics, wave sparkle, night moonlight specular, and storm choppiness scaling
+  const waterPipeBlock = drawSrc.slice(drawSrc.indexOf("export function createWaterPipeline"), drawSrc.indexOf("export function createGravelPipeline"));
+  if (
+    waterPipeBlock.includes("fn waterCaustics(") &&
+    waterPipeBlock.includes("fn waveH(p: vec2f, t: f32, storm: f32, waveAmp: f32)") &&
+    waterPipeBlock.includes("shallowness") &&
+    waterPipeBlock.includes("shoreFoam") &&
+    waterPipeBlock.includes("crestFoam") &&
+    waterPipeBlock.includes("sunSparkle") &&
+    waterPipeBlock.includes("moonDir") &&
+    waterPipeBlock.includes("moonSparkle") &&
+    waterPipeBlock.includes("safeViewDist") &&
+    waterPipeBlock.includes("dot(hSum, hSum) > 1e-5")
+  ) {
+    ok("water shore foam, caustics, wave sparkle, moonlight specular & storm choppiness verified");
+  } else {
+    err("water shore foam / caustics / moonlight / storm choppiness verification failed");
+  }
 } catch (e) {
   err(`skin pipeline check: ${e.message}`);
 }

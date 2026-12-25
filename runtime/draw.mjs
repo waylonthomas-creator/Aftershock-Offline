@@ -929,7 +929,8 @@ export function createShadowPipeline(device, tool, module, wgslSource, resources
 
 /**
  * Built-in animated ocean / bay water pipeline for Riptide, Capsize, and Miami.
- * Renders shimmering waves, Fresnel sky reflection, sun sparkle, and bridge/ship shadows.
+ * Renders storm-scaled waves, Fresnel sky reflection, sun/moon sparkle paths,
+ * coastal shallows caustics, shore/crest foam, and bridge/ship shadows.
  */
 export function createWaterPipeline(device, resources, format, depthFormat) {
   const code = /* wgsl */`
@@ -956,34 +957,83 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) at: vec3f }
 
 @vertex fn vs_water(@builtin(vertex_index) vi: u32) -> VOut {
   let c = array<vec2f, 4>(vec2f(-1., -1.), vec2f(1., -1.), vec2f(-1., 1.), vec2f(1., 1.))[vi % 4u];
-  let p = vec3f(camera.at.x + c.x * 900.0, water.level, camera.at.z + c.y * 900.0);
+  let safeLevel = select(-1.2, clamp(water.level, -50.0, 100.0), water.level >= -1e4 && water.level <= 1e4);
+  let p = vec3f(camera.at.x + c.x * 900.0, safeLevel, camera.at.z + c.y * 900.0);
   return VOut(camera.matrix * vec4f(p, 1.0), p);
 }
 
-fn waveH(p: vec2f, t: f32) -> f32 {
-  let a = sin(p.x * 0.24 + p.y * 0.17 + t * 1.45) * 0.42;
-  let b = sin(p.x * -0.39 + p.y * 0.51 + t * 2.10) * 0.28;
-  let c = sin(p.x * 0.88 + p.y * -0.73 + t * 3.15) * 0.15;
-  let d = sin(p.x * 1.75 + p.y * 1.54 - t * 4.20) * 0.08;
-  let e = sin(p.x * -3.10 + p.y * 2.65 + t * 5.40) * 0.04;
-  return (a + b + c + d + e) * water.waveAmp;
+fn waterHash(p: vec2f) -> f32 {
+  let h = dot(p, vec2f(127.1, 311.7));
+  return fract(sin(h) * 43758.5453123);
+}
+
+fn waterNoise(p: vec2f) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(waterHash(i), waterHash(i + vec2f(1.0, 0.0)), u.x),
+    mix(waterHash(i + vec2f(0.0, 1.0)), waterHash(i + vec2f(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+fn waterCaustics(p: vec2f, t: f32) -> f32 {
+  let q1 = p * 0.42 + vec2f(t * 0.34, -t * 0.27);
+  let q2 = vec2f(p.x * 0.78 - p.y * 0.62, p.x * 0.62 + p.y * 0.78) * 0.48 + vec2f(-t * 0.29, t * 0.38);
+  let w1 = abs(sin(q1.x + sin(q1.y * 1.35 + t * 0.8)) * cos(q1.y * 0.92 - cos(q1.x * 1.15 - t * 0.6)));
+  let w2 = abs(sin(q2.x * 1.1 + cos(q2.y * 1.25 - t * 0.7)) * cos(q2.y - sin(q2.x * 1.05 + t * 0.5)));
+  let ridge = 1.0 - clamp(min(w1, w2) * 1.35, 0.0, 1.0);
+  return ridge * ridge * ridge;
+}
+
+fn waveH(p: vec2f, t: f32, storm: f32, waveAmp: f32) -> f32 {
+  let swellScale = 1.0 + storm * 0.58;
+  let chopScale = 1.0 + storm * 1.45;
+  let a = sin(p.x * 0.24 + p.y * 0.17 + t * 1.45) * 0.42 * swellScale;
+  let b = sin(p.x * -0.39 + p.y * 0.51 + t * 2.10) * 0.28 * swellScale;
+  let c = sin(p.x * 0.88 + p.y * -0.73 + t * 3.15) * 0.15 * chopScale;
+  let d = sin(p.x * 1.75 + p.y * 1.54 - t * 4.20) * 0.08 * chopScale;
+  let e = sin(p.x * -3.10 + p.y * 2.65 + t * 5.40) * 0.04 * (1.0 + storm * 2.10);
+  let f = sin(p.x * 5.25 - p.y * 4.40 + t * 6.80) * 0.028 * storm;
+  return (a + b + c + d + e + f) * waveAmp;
 }
 
 ${buildHeightFogWgsl("waterFogHaze", { maxFogDay: 0.78, maxFogStorm: 0.88, compressColor: true })}
 
 @fragment fn fs_water(o: VOut) -> @location(0) vec4f {
-  let t = camera.time;
-  let p = o.at.xz;
-  let e = 0.22;
-  let h0 = waveH(p, t);
-  let hx = waveH(p + vec2f(e, 0.0), t);
-  let hz = waveH(p + vec2f(0.0, e), t);
-  let n = normalize(vec3f((h0 - hx) / e, 1.0, (h0 - hz) / e));
-
-  let viewDir = normalize(camera.at - o.at);
-  let sunDir = normalize(cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0));
+  let safeTime = select(0.0, camera.time, camera.time >= -1e6 && camera.time <= 1e6);
+  let safeWaveAmp = select(0.14, clamp(water.waveAmp, 0.01, 2.5), water.waveAmp >= 0.0 && water.waveAmp <= 1e4);
+  let safeTropical = clamp(select(0.2, water.tropical, water.tropical >= 0.0 && water.tropical <= 1e4), 0.0, 1.0);
   let night = clamp(select(0.0, camera.service.x, camera.service.x >= 0.0 && camera.service.x <= 1e4), 0.0, 1.0);
   let storm = clamp(select(0.0, camera.service.y, camera.service.y >= 0.0 && camera.service.y <= 1e4), 0.0, 1.0);
+  let flash = clamp(select(0.0, camera.service.z, camera.service.z >= 0.0 && camera.service.z <= 1e4), 0.0, 1.0);
+
+  let viewVec = camera.at - o.at;
+  let viewDist = length(viewVec);
+  let safeViewDist = select(1.0, viewDist, viewDist > 1e-4 && viewDist < 1e6);
+  let viewDir = select(vec3f(0.0, 1.0, 0.0), viewVec / safeViewDist, viewDist > 1e-4 && viewDist < 1e6);
+
+  let p = o.at.xz;
+  let e = 0.22;
+  let h0 = waveH(p, safeTime, storm, safeWaveAmp);
+  let hx = waveH(p + vec2f(e, 0.0), safeTime, storm, safeWaveAmp);
+  let hz = waveH(p + vec2f(0.0, e), safeTime, storm, safeWaveAmp);
+  var rawN = vec3f((h0 - hx) / e, 1.0, (h0 - hz) / e);
+  if (storm > 0.01 && safeViewDist < 130.0) {
+    let rainFade = (1.0 - smoothstep(20.0, 130.0, safeViewDist)) * storm;
+    let rp = p * 3.4;
+    let rx = sin(rp.x * 2.7 + safeTime * 11.0) * cos(rp.y * 2.3 - safeTime * 9.5);
+    let rz = cos(rp.x * 2.4 - safeTime * 10.2) * sin(rp.y * 2.9 + safeTime * 12.1);
+    rawN += vec3f(rx, 0.0, rz) * (0.16 * rainFade);
+  }
+  let farFlatten = clamp(safeViewDist / 680.0, 0.0, 0.72);
+  let n = normalize(mix(normalize(rawN), vec3f(0.0, 1.0, 0.0), farFlatten));
+
+  let sunRaw = cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0);
+  let sunRawLen = length(sunRaw);
+  let sunDir = select(vec3f(0.45, 0.82, -0.35), sunRaw / sunRawLen, sunRawLen > 1e-4 && sunRawLen < 1e4);
+  let moonDir = normalize(vec3f(-0.35, 0.52, 0.78));
 
   // Shadow from bridges/buildings/ship onto the water surface (smooth edge fade near 105m frustum)
   let sc = eyeMatrix * vec4f(o.at + vec3f(0.0, 0.25, 0.0), 1.0);
@@ -1000,7 +1050,7 @@ ${buildHeightFogWgsl("waterFogHaze", { maxFogDay: 0.78, maxFogStorm: 0.88, compr
     shadow = mix(1.0, safeSamp, fade);
   }
 
-  let ndv = max(0.02, dot(n, viewDir));
+  let ndv = clamp(dot(n, viewDir), 0.02, 1.0);
   let fresnel = 0.04 + 0.96 * pow(1.0 - ndv, 4.0);
 
   let r = reflect(-viewDir, n);
@@ -1009,23 +1059,63 @@ ${buildHeightFogWgsl("waterFogHaze", { maxFogDay: 0.78, maxFogStorm: 0.88, compr
   let skyGolden = mix(vec3f(0.90, 0.48, 0.22), vec3f(0.12, 0.20, 0.44), pow(clamp(r.y, 0.0, 1.0), 0.55));
   let skyStorm = mix(vec3f(0.14, 0.17, 0.22), vec3f(0.04, 0.05, 0.085), pow(clamp(r.y, 0.0, 1.0), 0.65));
   let skyNight = mix(vec3f(0.025, 0.045, 0.095), vec3f(0.006, 0.012, 0.036), clamp(r.y, 0.0, 1.0));
-  let skyRefl = mix(mix(mix(skyDay, skyGolden, waterLowSun * 0.75), skyStorm, storm * 0.88), skyNight, night);
+  var skyRefl = mix(mix(mix(skyDay, skyGolden, waterLowSun * 0.75), skyStorm, storm * 0.88), skyNight, night);
+  skyRefl += vec3f(0.42, 0.56, 0.80) * flash * 0.55;
   let cubeRaw = textureSampleLevel(silverFace, linearSampler, r, 0.0).rgb;
   let cubeOk = all(cubeRaw >= vec3f(0.0)) && all(cubeRaw <= vec3f(64.0));
   let cubeRefl = select(vec3f(0.0), cubeRaw, cubeOk);
   let hasEnv = step(1e-5, dot(cubeRefl, cubeRefl)) * step(0.5, dynLights.cfg.y);
   let refl = mix(skyRefl, cubeRefl, hasEnv * 0.85);
 
-  // Beer-Lambert coastal depth gradient + crest foam
+  // Beer-Lambert coastal depth gradient, underwater caustics, and crest + shore foam
+  let shoalTex = waterNoise(p * 0.018) * 0.65 + waterNoise(p * 0.052) * 0.35;
+  let bayProximity = 1.0 - smoothstep(48.0, 235.0, length(p) + (shoalTex - 0.5) * 65.0);
+  let shallowness = clamp(mix(0.22, 0.92, bayProximity * (0.45 + 0.55 * safeTropical) + shoalTex * 0.28 * safeTropical), 0.0, 1.0);
   let deepCol = mix(water.deep.rgb, vec3f(0.01, 0.03, 0.06), night * 0.85);
-  let shallowTint = mix(vec3f(0.05, 0.30, 0.36), vec3f(0.06, 0.52, 0.54), water.tropical) * (1.0 - night * 0.85);
-  let bodyCol = mix(deepCol, shallowTint, clamp(0.30 + 0.70 * shadow, 0.0, 1.0));
-  let crest = clamp(h0 / max(0.05, water.waveAmp) * 0.5 + 0.5, 0.0, 1.0);
-  let foam = smoothstep(0.76, 0.96, crest) * (0.35 + 0.65 * shadow) * (1.0 - night * 0.7);
+  let shallowTint = mix(vec3f(0.05, 0.30, 0.36), vec3f(0.06, 0.52, 0.54), safeTropical) * (1.0 - night * 0.85);
+  let depthMix = clamp(shallowness * (0.35 + 0.65 * shadow), 0.0, 1.0);
+  var bodyCol = mix(deepCol, shallowTint, depthMix);
 
-  let halfV = normalize(sunDir + viewDir);
-  let spec = pow(max(0.0, dot(n, halfV)), 160.0) * shadow * mix(2.4, 0.35, night);
-  let sunCol = mix(vec3f(1.0, 0.94, 0.82), vec3f(0.35, 0.48, 0.72), night);
+  let causticDistFade = 1.0 - smoothstep(45.0, 190.0, safeViewDist);
+  let causticSunVis = (1.0 - night * 0.92) * (1.0 - storm * 0.78) * shadow;
+  let causticVis = shallowness * causticDistFade * causticSunVis * (1.0 - fresnel * 0.85);
+  let causticAmt = waterCaustics(p + vec2f(h0 * 1.4, -h0 * 1.1), safeTime) * causticVis;
+  let causticTint = mix(vec3f(0.26, 0.62, 0.68), vec3f(0.38, 0.90, 0.86), safeTropical);
+  bodyCol += causticTint * causticAmt * 0.42;
+
+  let foamTex = waterNoise(p * 0.55 + vec2f(safeTime * 0.18, -safeTime * 0.14)) * 0.65
+              + waterNoise(p * 1.45 - vec2f(safeTime * 0.28, safeTime * 0.22)) * 0.35;
+  let crest = clamp(h0 / max(0.05, safeWaveAmp * (1.0 + storm * 0.55)) * 0.5 + 0.5, 0.0, 1.0);
+  let crestFoam = smoothstep(mix(0.74, 0.56, storm), mix(0.95, 0.84, storm), crest) * smoothstep(0.22, 0.78, foamTex);
+  let shoreDistFade = 1.0 - smoothstep(75.0, 240.0, safeViewDist);
+  let shoreBand = smoothstep(0.66, 0.94, shallowness);
+  let shoreWave = 0.5 + 0.5 * sin(p.x * 0.12 + p.y * 0.09 + shallowness * 12.0 - safeTime * 2.1 + foamTex * 5.2);
+  let shoreFoam = shoreBand * smoothstep(0.46, 0.90, shoreWave * foamTex * 1.38) * shoreDistFade * (0.45 + 0.55 * safeTropical);
+  let foam = clamp((crestFoam * 0.85 + shoreFoam * 0.75) * (0.35 + 0.65 * shadow), 0.0, 1.0);
+  let foamLit = mix(vec3f(0.86, 0.92, 0.96), vec3f(0.20, 0.26, 0.34), storm * 0.35) * mix(1.0, 0.24, night) + vec3f(0.45, 0.58, 0.80) * flash * 0.40;
+
+  // Time-animated wave sparkle + Sun & Night Moonlight specular paths
+  let sparkleFade = 1.0 - smoothstep(35.0, 290.0, safeViewDist);
+  let spPhaseA = sin(p.x * 2.9 + p.y * 2.1 + safeTime * 3.7) * cos(p.x * 1.8 - p.y * 3.3 - safeTime * 2.9);
+  let spPhaseB = cos(p.x * 3.7 - p.y * 2.6 - safeTime * 4.3) * sin(p.x * 2.4 + p.y * 3.8 + safeTime * 3.1);
+  let sparkleN = normalize(n + vec3f(spPhaseA, 0.0, spPhaseB) * (0.14 * sparkleFade));
+  let glintGrain = smoothstep(0.48, 0.86, waterNoise(p * 1.65 + vec2f(safeTime * 0.65, -safeTime * 0.52)));
+
+  let hSum = sunDir + viewDir;
+  let halfV = select(vec3f(0.0, 1.0, 0.0), normalize(hSum), dot(hSum, hSum) > 1e-5);
+  let sunVis = (1.0 - night * 0.94) * (1.0 - storm * 0.84);
+  let sunLobe = pow(max(0.0, dot(n, halfV)), 160.0) * 2.2;
+  let sunSparkle = pow(max(0.0, dot(sparkleN, halfV)), 420.0) * glintGrain * sparkleFade * 3.6;
+  let spec = (sunLobe + sunSparkle) * shadow * sunVis;
+  let sunCol = mix(vec3f(1.0, 0.94, 0.82), vec3f(1.0, 0.62, 0.28), waterLowSun * 0.78);
+
+  let mhSum = moonDir + viewDir;
+  let moonHalf = select(vec3f(0.0, 1.0, 0.0), normalize(mhSum), dot(mhSum, mhSum) > 1e-5);
+  let moonVis = night * (1.0 - storm * 0.82);
+  let moonLobe = pow(max(0.0, dot(n, moonHalf)), 88.0) * 0.55;
+  let moonSparkle = pow(max(0.0, dot(sparkleN, moonHalf)), 340.0) * glintGrain * sparkleFade * 1.35;
+  let moonSpec = (moonLobe + moonSparkle) * shadow * moonVis;
+  let moonCol = vec3f(0.52, 0.68, 0.95);
 
   // Dynamic light shimmer on water (explosions, headlights, flashlight)
   var dynShimmer = vec3f(0.0);
@@ -1037,15 +1127,16 @@ ${buildHeightFogWgsl("waterFogHaze", { maxFogDay: 0.78, maxFogStorm: 0.88, compr
       let d = length(toL);
       if (d >= L.posRadius.w) { continue; }
       let ld = toL / max(d, 0.001);
-      let hv = normalize(ld + viewDir);
+      let hvSum = ld + viewDir;
+      let hv = select(vec3f(0.0, 1.0, 0.0), normalize(hvSum), dot(hvSum, hvSum) > 1e-5);
       let sp = pow(max(0.0, dot(n, hv)), 48.0);
       let fall = clamp(1.0 - d / L.posRadius.w, 0.0, 1.0);
       dynShimmer += L.colorInt.rgb * L.colorInt.w * fall * fall * sp * 0.65;
     }
   }
 
-  var col = mix(bodyCol, refl, fresnel * 0.80) + sunCol * spec + dynShimmer;
-  col = mix(col, vec3f(0.86, 0.92, 0.96), foam * 0.48);
+  var col = mix(bodyCol, refl, fresnel * 0.80) + sunCol * spec + moonCol * moonSpec + dynShimmer;
+  col = mix(col, foamLit, foam * 0.52);
   col = pow(clamp(waterFogHaze(col, o.at), vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2));
   return vec4f(col, 0.93);
 }
