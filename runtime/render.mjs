@@ -542,13 +542,61 @@ export function compose(tool, prelude, resources) {
 }`);
       } else if (isScree) {
         glue.push(`@fragment fn frag_${fn}(o: VertexOutput) -> @location(0) vec4f {
-  let night = nightfall();
-  let sun = sunlit(o.at, vec3f(0.0, 1.0, 0.0));
-  let gmul = select(1.0, bitcast<f32>(o.grain), o.grain != 0u);
-  let pat = textureSample(patinaMap, repeatSampler, o.at.xz * 0.65, 7).rgb;
-  let col = o.colour * gmul * (0.76 + 0.48 * pat.g);
-  let screeAO = select(1.0, mix(0.68, 1.0, smoothstep(-0.02, 0.35, o.at.y)), o.at.y >= -1000.0 && o.at.y <= 10000.0);
-  let lit = col * mix(0.42 + 0.95 * sun, 0.12 + 0.10 * sun, night) * screeAO;
+  let toEye = camera.at - o.at;
+  let eyeDist = length(toEye);
+  let viewDir = select(vec3f(0.0, 1.0, 0.0), toEye / eyeDist, eyeDist > 1e-4 && eyeDist < 1e6);
+  let rawN = cross(dpdx(o.at), dpdy(o.at));
+  let rawNLen = length(rawN);
+  var nGeo = select(vec3f(0.0, 1.0, 0.0), rawN / rawNLen, rawNLen > 1e-6 && rawNLen < 1e6);
+  nGeo = select(nGeo, -nGeo, dot(nGeo, viewDir) < 0.0);
+
+  let absN = abs(nGeo);
+  let uv = select(select(o.at.xy, o.at.yz, absN.x > absN.z), o.at.xz, absN.y >= max(absN.x, absN.z));
+  let pat = textureSample(patinaMap, repeatSampler, uv * 0.72, 7).rgb;
+  let rel = textureSample(reliefMap, repeatSampler, uv * 0.72, 7).rgb;
+  let texFade = 1.0 - smoothstep(45.0, 180.0, eyeDist);
+
+  let refUp = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(nGeo.y) > 0.92);
+  let tRaw = cross(refUp, nGeo);
+  let tLen = length(tRaw);
+  let tAxis = select(vec3f(1.0, 0.0, 0.0), tRaw / tLen, tLen > 1e-5);
+  let bAxis = cross(nGeo, tAxis);
+  let bumpVec = (tAxis * (rel.r * 2.0 - 1.0) + bAxis * (rel.g * 2.0 - 1.0)) * (0.42 * texFade);
+  let nPert = nGeo + bumpVec;
+  let nPertLen = length(nPert);
+  let n = select(nGeo, nPert / nPertLen, nPertLen > 1e-5 && nPertLen < 1e5);
+
+  let gmulRaw = select(1.0, bitcast<f32>(o.grain), o.grain != 0u);
+  let gmul = select(1.0, clamp(gmulRaw, 0.1, 4.0), gmulRaw >= 0.0 && gmulRaw <= 10.0);
+  let wet = wetFilm();
+  let col = o.colour * gmul * mix(1.0, 0.76 + 0.48 * pat.g, texFade) * (1.0 - wet * 0.24);
+  let screeAO = select(1.0, mix(0.68, 1.0, smoothstep(-0.02, 0.35, o.at.y)), o.at.y >= -1000.0 && o.at.y <= 10000.0)
+              * mix(1.0, clamp(0.84 + 0.32 * pat.b, 0.74, 1.0), texFade * 0.70);
+
+  let sunRaw = cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0);
+  let sunRawLen = length(sunRaw);
+  let sunDir = select(vec3f(0.45, 0.82, -0.35), sunRaw / sunRawLen, sunRawLen > 1e-4 && sunRawLen < 1e4);
+  let night = clamp(select(0.0, nightfall(), nightfall() >= 0.0 && nightfall() <= 1e4), 0.0, 1.0);
+  let storm = cloudCover();
+  let flash = lightningFlash();
+  let ndl = max(0.0, dot(n, sunDir));
+  let sunShadow = select(1.0, sunlit(o.at, nGeo), ndl > 0.01);
+  let lowSun = (1.0 - smoothstep(0.14, 0.56, sunDir.y)) * (1.0 - night) * (1.0 - storm * 0.82);
+  let skyUp = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+  let hemiDay = mix(vec3f(0.12, 0.13, 0.17), vec3f(0.26, 0.36, 0.54), skyUp);
+  let hemiStorm = mix(vec3f(0.08, 0.10, 0.13), vec3f(0.16, 0.20, 0.26), skyUp);
+  let hemiNight = mix(vec3f(0.024, 0.032, 0.058), vec3f(0.06, 0.095, 0.17), skyUp);
+  let hemi = mix(mix(hemiDay, hemiStorm, storm * 0.80), hemiNight, night);
+  let daySun = mix(vec3f(1.95, 1.78, 1.50), vec3f(2.25, 1.32, 0.68), lowSun) * mix(1.0, 0.28, storm);
+  let sunCol = mix(daySun, vec3f(0.24, 0.34, 0.56), night);
+  let flashBoost = vec3f(0.55, 0.68, 0.92) * flash;
+  let dyn = firelight(o.at, n) + localLighting(o.at, n);
+  let hvSum = sunDir + viewDir;
+  let hvLen = length(hvSum);
+  let halfV = select(n, hvSum / hvLen, hvLen > 1e-4);
+  let dampSpec = pow(max(0.0, dot(n, halfV)), mix(18.0, 44.0, wet)) * (0.04 + 0.22 * wet) * ndl * (0.10 + 0.90 * sunShadow) * sunCol;
+  let direct = sunCol * ndl * (0.06 + 0.94 * sunShadow);
+  let lit = clamp(col * ((hemi + flashBoost) * screeAO + (direct + dyn) * mix(1.0, screeAO, 0.55)) + dampSpec * screeAO, vec3f(0.0), vec3f(64.0));
   return vec4f(pow(max(vec3f(0.0), aces(fogHaze_${fn}(lit, o.at))), vec3f(1.0 / 2.2)), 1.0);
 }`);
       } else if (hasKey && hasNx && hasAt) {

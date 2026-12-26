@@ -667,6 +667,33 @@ try {
   } else {
     err(`composed/prelude WGSL issues: ${extraIssues.slice(0, 5).join("; ")}`);
   }
+
+  // Verify gravel & scree rubble lighting, PCF shadows, firelight, reliefMap normal perturbation, height fog, and NaN safety
+  const gravelShader = capturedShaders.find(s => s.label === "gravel.builtin")?.code || "";
+  const screeShader = composedShaders.find(s => s.label === "core:scree")?.code || "";
+  const gravelPipeDesc = capturedPipelines.find(p => p.label === "gravel.pipe");
+  const gravelBglBindings = gravelPipeDesc?.layout?.bindGroupLayouts?.[0]?.entries?.length || 0;
+  if (
+    gravelBglBindings === 10 &&
+    gravelShader.includes("rawNLen > 1e-6") &&
+    gravelShader.includes("sunRawLen > 1e-4") &&
+    gravelShader.includes("fn gravelSunlit(") &&
+    gravelShader.includes("fn gravelFirelight(") &&
+    gravelShader.includes("fn gravelFogHaze(") &&
+    gravelShader.includes("fn gravelAces(") &&
+    gravelShader.includes("lowSun") &&
+    gravelShader.includes("flashBoost") &&
+    screeShader.includes("rawNLen > 1e-6") &&
+    screeShader.includes("textureSample(reliefMap") &&
+    screeShader.includes("sunlit(o.at, nGeo)") &&
+    screeShader.includes("firelight(o.at, n)") &&
+    screeShader.includes("localLighting(o.at, n)") &&
+    screeShader.includes("fogHaze_scree(")
+  ) {
+    ok("gravel & scree debris lighting, PCF shadows, firelight, reliefMap bump, fog & NaN guards verified");
+  } else {
+    err("gravel / scree debris lighting, shadows, fog, or NaN guard verification failed");
+  }
 } catch (e) {
   err(`skin pipeline check: ${e.message}`);
 }

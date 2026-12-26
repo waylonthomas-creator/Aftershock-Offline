@@ -1193,7 +1193,8 @@ ${buildHeightFogWgsl("waterFogHaze", { maxFogDay: 0.78, maxFogStorm: 0.88, compr
 
 /**
  * Direct WebGPU renderer for fine spinning rubble chips (gravel.js: cityFxGranules + cityFxClasts).
- * Draws each live granule as a 29-vertex faceted rock/wood/brick clast strip with sun lighting.
+ * Draws each live granule as a 29-vertex faceted rock/wood/brick clast strip with PCF shadows,
+ * dynamic firelight/headlight illumination, golden-hour/storm sync, height fog, and NaN guards.
  */
 export function createGravelPipeline(device, resources, format, depthFormat) {
   const code = `
@@ -1203,11 +1204,19 @@ struct Camera {
   fov: f32, aspect: f32, near: f32, far: f32, time: f32, space: u32,
   resolution: vec2f, matrix: mat4x4f, service: Service,
 }
+struct DynLight { posRadius: vec4f, colorInt: vec4f, dirCone: vec4f }
+struct DynLights { cfg: vec4f, lights: array<DynLight, 24> }
+
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var<storage, read> cityFxGranules: array<u32>;
 @group(0) @binding(2) var<storage, read> cityFxClasts: array<vec4f>;
 @group(0) @binding(3) var<storage, read> cityFxPaint: array<vec4f>;
 @group(0) @binding(4) var<storage, read> cityFxSun: array<vec4f>;
+@group(0) @binding(5) var<uniform> eyeMatrix: mat4x4f;
+@group(0) @binding(6) var<uniform> dynLights: DynLights;
+@group(0) @binding(7) var cityFxDepth: texture_depth_2d;
+@group(0) @binding(8) var shadowSampler: sampler_comparison;
+@group(0) @binding(9) var<storage, read> cityFxWeather: array<vec4f>;
 
 struct GrOut {
   @builtin(position) pos: vec4f,
@@ -1260,16 +1269,112 @@ fn vs_gravel(@builtin(vertex_index) vid: u32, @builtin(instance_index) inst: u32
   return o;
 }
 
+${buildHeightFogWgsl("gravelFogHaze")}
+
+fn gravelAces(x: vec3f) -> vec3f {
+  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
+}
+
+fn gravelSunlit(p: vec3f, n: vec3f) -> f32 {
+  let sunRaw = cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0);
+  let sunRawLen = length(sunRaw);
+  let sunDir = select(vec3f(0.45, 0.82, -0.35), sunRaw / sunRawLen, sunRawLen > 1e-4 && sunRawLen < 1e4);
+  let nLen = length(n);
+  let safeN = select(vec3f(0.0, 1.0, 0.0), n / nLen, nLen > 1e-4 && nLen < 1e4);
+  let ndlRaw = max(0.0, dot(safeN, sunDir));
+  let bias = mix(0.11, 0.035, ndlRaw);
+  let sc = eyeMatrix * vec4f(p + safeN * bias + sunDir * 0.04, 1.0);
+  let scOk = abs(sc.w) > 1e-5 && all(abs(sc.xyz) < vec3f(1e4));
+  let ndc = select(vec3f(2.0), sc.xyz / sc.w, scOk);
+  let rDist = length(ndc.xy);
+  let zMargin = min(ndc.z, 1.0 - ndc.z);
+  if (!(rDist < 0.992 && zMargin > 0.002)) { return 1.0; }
+  let suv = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+  let t = 1.0 / 2048.0;
+  var vis = 0.0;
+  for (var oy = -1; oy <= 1; oy++) {
+    for (var ox = -1; ox <= 1; ox++) {
+      vis += textureSampleCompareLevel(cityFxDepth, shadowSampler, suv + vec2f(f32(ox), f32(oy)) * t, ndc.z);
+    }
+  }
+  let fade = (1.0 - smoothstep(0.78, 0.992, rDist)) * smoothstep(0.002, 0.04, zMargin);
+  let pcf = select(1.0, clamp(vis / 9.0, 0.0, 1.0), vis >= 0.0 && vis <= 9.0);
+  return mix(1.0, pcf, fade);
+}
+
+fn gravelFirelight(p: vec3f, n: vec3f) -> vec3f {
+  if (dynLights.cfg.z < 0.5) { return vec3f(0.0); }
+  let count = min(24u, u32(max(0.0, dynLights.cfg.x)));
+  var acc = vec3f(0.0);
+  for (var i: u32 = 0u; i < count; i = i + 1u) {
+    let L = dynLights.lights[i];
+    let toL = L.posRadius.xyz - p;
+    let d = length(toL);
+    let r = max(0.5, L.posRadius.w);
+    if (!(d < r)) { continue; }
+    let ldir = toL / max(d, 0.001);
+    let nd = max(0.20, dot(n, ldir));
+    let fall = clamp(1.0 - d / r, 0.0, 1.0);
+    let att = (fall * fall) / (1.0 + 0.010 * d * d);
+    var spot = 1.0;
+    if (L.dirCone.w > -0.5) {
+      let dl = length(L.dirCone.xyz);
+      if (dl > 1e-4) {
+        let c = dot(-ldir, L.dirCone.xyz / dl);
+        spot = smoothstep(L.dirCone.w, min(0.999, L.dirCone.w + 0.18), c);
+      }
+    }
+    acc += L.colorInt.rgb * L.colorInt.w * att * spot * nd;
+  }
+  return acc;
+}
+
 @fragment
 fn fs_gravel(i: GrOut) -> @location(0) vec4f {
-  let sunDir = normalize(cityFxSun[0].xyz);
-  let n = normalize(cross(dpdx(i.world), dpdy(i.world)));
+  let sunRaw = cityFxSun[0].xyz + vec3f(0.0001, 0.0001, 0.0);
+  let sunRawLen = length(sunRaw);
+  let sunDir = select(vec3f(0.45, 0.82, -0.35), sunRaw / sunRawLen, sunRawLen > 1e-4 && sunRawLen < 1e4);
+  let toEye = camera.at - i.world;
+  let eyeDist = length(toEye);
+  let viewDir = select(vec3f(0.0, 1.0, 0.0), toEye / eyeDist, eyeDist > 1e-4 && eyeDist < 1e6);
+  let rawN = cross(dpdx(i.world), dpdy(i.world));
+  let rawNLen = length(rawN);
+  var n = select(vec3f(0.0, 1.0, 0.0), rawN / rawNLen, rawNLen > 1e-6 && rawNLen < 1e6);
+  n = select(n, -n, dot(n, viewDir) < 0.0);
+  let baseCol = select(vec3f(0.35), clamp(i.col, vec3f(0.0), vec3f(4.0)), all(i.col >= vec3f(0.0)) && all(i.col <= vec3f(4.0)));
+
   let night = clamp(select(0.0, camera.service.x, camera.service.x >= 0.0 && camera.service.x <= 1e4), 0.0, 1.0);
-  let ndl = max(0.0, abs(dot(n, sunDir))) * (1.0 - night * 0.85);
-  let sky = mix(vec3f(0.36, 0.44, 0.56), vec3f(0.06, 0.09, 0.16), night);
-  let lit = i.col * (sky + vec3f(1.85, 1.68, 1.45) * ndl);
-  let mapped = lit / (lit + vec3f(0.85));
-  return vec4f(pow(clamp(mapped, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / 2.2)), 1.0);
+  let wCover = select(0.0, cityFxWeather[1].x, cityFxWeather[1].x >= 0.0 && cityFxWeather[1].x <= 1e4);
+  let sCover = select(0.0, camera.service.y, camera.service.y >= 0.0 && camera.service.y <= 1e4);
+  let storm = clamp(max(wCover, sCover), 0.0, 1.0);
+  let wFlash = select(0.0, cityFxWeather[2].w, cityFxWeather[2].w >= 0.0 && cityFxWeather[2].w <= 1e4);
+  let cFlash = select(0.0, camera.service.z, camera.service.z >= 0.0 && camera.service.z <= 1e4);
+  let flash = clamp(max(wFlash, cFlash), 0.0, 2.0);
+  let wWet = select(0.0, cityFxWeather[1].w, cityFxWeather[1].w >= 0.0 && cityFxWeather[1].w <= 1e4);
+  let dWet = select(0.0, dynLights.cfg.w, dynLights.cfg.w >= 0.0 && dynLights.cfg.w <= 1e4);
+  let wet = clamp(max(wWet, dWet), 0.0, 1.0);
+
+  let ndl = max(0.0, dot(n, sunDir));
+  let sunShadow = select(1.0, gravelSunlit(i.world, n), ndl > 0.01);
+  let lowSun = (1.0 - smoothstep(0.14, 0.56, sunDir.y)) * (1.0 - night) * (1.0 - storm * 0.82);
+  let skyUp = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+  let hemiDay = mix(vec3f(0.12, 0.13, 0.17), vec3f(0.28, 0.38, 0.56), skyUp);
+  let hemiStorm = mix(vec3f(0.08, 0.10, 0.13), vec3f(0.16, 0.20, 0.26), skyUp);
+  let hemiNight = mix(vec3f(0.024, 0.032, 0.058), vec3f(0.06, 0.095, 0.17), skyUp);
+  let hemi = mix(mix(hemiDay, hemiStorm, storm * 0.80), hemiNight, night);
+  let daySun = mix(vec3f(2.05, 1.88, 1.60), vec3f(2.35, 1.38, 0.72), lowSun) * mix(1.0, 0.28, storm);
+  let sunCol = mix(daySun, vec3f(0.26, 0.36, 0.58), night);
+  let flashBoost = vec3f(0.55, 0.68, 0.92) * flash;
+  let dyn = gravelFirelight(i.world, n);
+  let contactAO = select(1.0, mix(0.76, 1.0, smoothstep(-0.02, 0.22, i.world.y)), i.world.y >= -1000.0 && i.world.y <= 10000.0);
+  let albedo = baseCol * (1.0 - wet * 0.22);
+  let hvSum = sunDir + viewDir;
+  let hvLen = length(hvSum);
+  let halfV = select(n, hvSum / hvLen, hvLen > 1e-4);
+  let dampSpec = pow(max(0.0, dot(n, halfV)), mix(18.0, 44.0, wet)) * (0.04 + 0.24 * wet) * ndl * (0.10 + 0.90 * sunShadow) * sunCol;
+  let direct = sunCol * ndl * (0.06 + 0.94 * sunShadow);
+  let lit = clamp(albedo * ((hemi + flashBoost) * contactAO + (direct + dyn) * mix(1.0, contactAO, 0.55)) + dampSpec * contactAO, vec3f(0.0), vec3f(64.0));
+  return vec4f(pow(max(vec3f(0.0), gravelAces(gravelFogHaze(lit, i.world))), vec3f(1.0 / 2.2)), 1.0);
 }
 `;
   const module = device.createShaderModule({ label: "gravel.builtin", code });
@@ -1281,6 +1386,11 @@ fn fs_gravel(i: GrOut) -> @location(0) vec4f {
       { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: "read-only-storage" } },
       { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: "read-only-storage" } },
       { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "read-only-storage" } },
+      { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
+      { binding: 6, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
+      { binding: 7, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "depth", viewDimension: "2d" } },
+      { binding: 8, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "comparison" } },
+      { binding: 9, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "read-only-storage" } },
     ],
   });
   const bg = device.createBindGroup({
@@ -1292,6 +1402,11 @@ fn fs_gravel(i: GrOut) -> @location(0) vec4f {
       { binding: 2, resource: { buffer: resources.buffers.byName.get("cityFxClasts") } },
       { binding: 3, resource: { buffer: resources.buffers.byName.get("cityFxPaint") } },
       { binding: 4, resource: { buffer: resources.buffers.byName.get("cityFxSun") } },
+      { binding: 5, resource: { buffer: resources.buffers.eye } },
+      { binding: 6, resource: { buffer: resources.buffers.dynLights } },
+      { binding: 7, resource: resources.views[12] },
+      { binding: 8, resource: resources.samplers[28] },
+      { binding: 9, resource: { buffer: resources.buffers.byName.get("cityFxWeather") } },
     ],
   });
   const pipeline = device.createRenderPipeline({
